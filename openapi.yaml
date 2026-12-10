@@ -66,8 +66,9 @@ paths:
       summary: Crear o recuperar el turno de un visitante
       description: >-
         La operación es idempotente por `clientId`. Si la cola está cerrada,
-        una identidad sin turno activo recibe HTTP 409; quien ya tiene un turno
-        activo puede recuperarlo aunque la cola esté cerrada.
+        una identidad sin turno activo recibe HTTP 409. Si se alcanza
+        `maxWaitingTickets`, las identidades nuevas reciben HTTP 429. Quienes ya
+        tienen un turno activo pueden recuperarlo aunque la cola esté cerrada o llena.
       parameters:
         - $ref: '#/components/parameters/event'
       requestBody:
@@ -100,6 +101,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '429':
+          description: La cola ha alcanzado el máximo de turnos en espera.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '503':
           $ref: '#/components/responses/Unavailable'
 
@@ -115,6 +122,7 @@ paths:
     get:
       tags: [Turnos]
       summary: Consultar un turno
+      description: Si el turno sigue esperando, consultar esta ruta renueva su actividad y evita que caduque por inactividad.
       responses:
         '200':
           description: Estado actual del turno.
@@ -193,6 +201,8 @@ paths:
       description: >-
         `paused` detiene temporalmente las admisiones. `accepting` controla si
         se permiten turnos nuevos; cambiarlo a `false` no afecta turnos activos.
+        `maxWaitingTickets` limita los tickets que siguen esperando.
+        `waitingTimeoutSeconds` caduca turnos en espera tras ese periodo sin consultas del visitante.
         Si `ADMIN_TOKEN` está configurado, se exige autenticación Bearer.
       security:
         - bearerAuth: []
@@ -359,6 +369,7 @@ components:
           type: [integer, 'null']
         permitExpiresAt:
           type: [integer, 'null']
+          description: Si existe, indica que el turno obtuvo un permiso de admisión, incluso cuando ese permiso ya caducó.
     QueuePosition:
       type: object
       required: [position, joinedAt]
@@ -371,12 +382,21 @@ components:
           description: Marca de tiempo Unix en milisegundos.
     Settings:
       type: object
-      required: [capacity, admissionsPerSecond, permitTtlSeconds, paused, accepting]
+      required: [capacity, maxWaitingTickets, waitingTimeoutSeconds, admissionsPerSecond, permitTtlSeconds, paused, accepting]
       properties:
         capacity:
           type: integer
           minimum: 1
           maximum: 10000
+        maxWaitingTickets:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+        waitingTimeoutSeconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          description: Segundos sin actividad antes de caducar un ticket en espera; valor inicial 900.
         admissionsPerSecond:
           type: integer
           minimum: 1
@@ -396,6 +416,15 @@ components:
           type: integer
           minimum: 1
           maximum: 10000
+        maxWaitingTickets:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+        waitingTimeoutSeconds:
+          type: integer
+          minimum: 60
+          maximum: 86400
+          description: Segundos sin actividad antes de caducar un ticket en espera.
         admissionsPerSecond:
           type: integer
           minimum: 1

@@ -7,6 +7,8 @@ services:
       - REDIS_URL=redis://redis:6379
       - EVENT_ID=sala-espera-compose
       - ACCEPTING
+      - MAX_WAITING_TICKETS
+      - WAITING_TIMEOUT_SECONDS
       - ADMIN_TOKEN
       - ALLOWED_EVENT_IDS
       - TERMINAL_RETENTION_DAYS

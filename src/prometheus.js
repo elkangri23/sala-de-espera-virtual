@@ -1,8 +1,10 @@
 const METRIC_DEFINITIONS = [
   ['queue_waiting_tickets', 'gauge', 'Tickets que esperan su admisión.'],
+  ['queue_max_waiting_tickets', 'gauge', 'Límite configurado de tickets en espera.'],
+  ['queue_waiting_timeout_seconds', 'gauge', 'Tiempo máximo sin actividad para un ticket en espera.'],
   ['queue_admitted_tickets', 'gauge', 'Tickets con un permiso de admisión vigente.'],
   ['queue_entered_tickets_total', 'counter', 'Tickets que han consumido su permiso.'],
-  ['queue_expired_tickets_total', 'counter', 'Permisos de admisión caducados.'],
+  ['queue_expired_tickets_total', 'counter', 'Permisos caducados o turnos de espera cerrados por inactividad.'],
   ['queue_cancelled_tickets_total', 'counter', 'Tickets cancelados antes de la admisión.'],
   ['queue_tickets_created_total', 'counter', 'Tickets creados desde el último reinicio.'],
   ['queue_occupied_places', 'gauge', 'Plazas ocupadas por permisos vigentes o entradas consumidas.'],
@@ -20,6 +22,8 @@ export function formatPrometheusMetrics(state, eventId) {
   const { config, metrics } = state;
   const values = [
     metrics.waiting,
+    config.maxWaitingTickets,
+    config.waitingTimeoutSeconds,
     metrics.admitted,
     metrics.entered,
     metrics.expired,

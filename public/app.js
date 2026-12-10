@@ -1,12 +1,59 @@
+const fallbackStorage = { local: new Map(), session: new Map() };
+const storageUnavailable = { local: false, session: false };
+let persistentStorageAvailable = true;
+
+function readStoredValue(kind, key) {
+  try {
+    const storage = kind === 'local' ? window.localStorage : window.sessionStorage;
+    const value = storage.getItem(key);
+    if (value !== null) {
+      fallbackStorage[kind].set(key, value);
+      return value;
+    }
+    if (storageUnavailable[kind]) return fallbackStorage[kind].get(key) ?? null;
+    fallbackStorage[kind].delete(key);
+    return null;
+  } catch {
+    storageUnavailable[kind] = true;
+    if (kind === 'local') persistentStorageAvailable = false;
+    return fallbackStorage[kind].get(key) ?? null;
+  }
+}
+
+function writeStoredValue(kind, key, value) {
+  fallbackStorage[kind].set(key, value);
+  try {
+    const storage = kind === 'local' ? window.localStorage : window.sessionStorage;
+    storage.setItem(key, value);
+  } catch {
+    storageUnavailable[kind] = true;
+    if (kind === 'local') persistentStorageAvailable = false;
+  }
+}
+
+function removeStoredValue(kind, key) {
+  fallbackStorage[kind].delete(key);
+  try {
+    const storage = kind === 'local' ? window.localStorage : window.sessionStorage;
+    storage.removeItem(key);
+  } catch {
+    storageUnavailable[kind] = true;
+    if (kind === 'local') persistentStorageAvailable = false;
+  }
+}
+
 const eventId = new URLSearchParams(window.location.search).get('event') ?? '';
 const storageScope = eventId ? `:${encodeURIComponent(eventId)}` : '';
 const CLIENT_KEY = 'sala-espera-client-id';
 const TICKET_KEY = `sala-espera-ticket-id${storageScope}`;
 const clientId = getOrCreateClientId();
-let ticketId = localStorage.getItem(TICKET_KEY);
+let ticketId = readStoredValue('local', TICKET_KEY);
 let currentTicket = null;
 let currentState = null;
 let pollDelayMs = 1500;
+let pollTimer = null;
+let pollInFlight = false;
+let pollRequested = false;
 const queueHistory = [];
 const MAX_HISTORY_POINTS = 60;
 
@@ -17,7 +64,10 @@ const leaveButton = $('#leave-button');
 const ticketState = $('#ticket-state');
 const appNotice = $('#app-notice');
 const adminTokenInput = $('[name="adminToken"]');
-adminTokenInput.value = sessionStorage.getItem('sala-espera-admin-token') ?? '';
+adminTokenInput.value = readStoredValue('session', 'sala-espera-admin-token') ?? '';
+if (!persistentStorageAvailable) {
+  $('#privacy-note').textContent = 'Este navegador bloquea el almacenamiento local; el turno puede perderse al recargar.';
+}
 $('#event-indicator').textContent = `ACTIVIDAD: ${eventId || 'PREDETERMINADA'}`;
 $('#activity-id').value = eventId;
 
@@ -45,9 +95,15 @@ $('#copy-activity-link').addEventListener('click', async () => {
 });
 
 function showNotice(message, kind) {
-  appNotice.textContent = message;
+  const changed = appNotice.hidden || appNotice.textContent !== message || appNotice.dataset.kind !== kind;
   appNotice.dataset.kind = kind;
   appNotice.hidden = false;
+  if (changed) appNotice.textContent = message;
+}
+
+function setTextIfChanged(selector, text) {
+  const element = $(selector);
+  if (element.textContent !== text) element.textContent = text;
 }
 
 function hideNotice(kind) {
@@ -57,11 +113,31 @@ function hideNotice(kind) {
   delete appNotice.dataset.kind;
 }
 
+function updateJoinControl() {
+  const hasActiveTicket = currentTicket && !['expired', 'cancelled'].includes(currentTicket.status);
+  const queueClosed = currentState?.config.accepting === false;
+  const queueFull = Boolean(currentState && currentState.metrics.waiting >= currentState.config.maxWaitingTickets);
+  joinButton.disabled = !hasActiveTicket && (queueClosed || queueFull);
+  if (hasActiveTicket) {
+    hideNotice('queue-closed');
+    hideNotice('queue-full');
+  } else if (queueClosed) {
+    showNotice('Esta actividad no acepta turnos nuevos en este momento.', 'queue-closed');
+    hideNotice('queue-full');
+  } else if (queueFull) {
+    hideNotice('queue-closed');
+    showNotice('La cola ha alcanzado el máximo de turnos en espera.', 'queue-full');
+  } else {
+    hideNotice('queue-closed');
+    hideNotice('queue-full');
+  }
+}
+
 function getOrCreateClientId() {
-  let id = localStorage.getItem(CLIENT_KEY);
+  let id = readStoredValue('local', CLIENT_KEY);
   if (!id) {
     id = crypto.randomUUID();
-    localStorage.setItem(CLIENT_KEY, id);
+    writeStoredValue('local', CLIENT_KEY, id);
   }
   return id;
 }
@@ -157,9 +233,9 @@ async function request(path, options = {}) {
 function setTicket(ticket) {
   hideNotice('connection');
   currentTicket = ticket;
-  if (!['expired', 'cancelled'].includes(ticket.status)) hideNotice('queue-closed');
   ticketId = ticket.id;
-  localStorage.setItem(TICKET_KEY, ticket.id);
+  renderWaitingTimeoutNote();
+  writeStoredValue('local', TICKET_KEY, ticket.id);
   $('#empty-state').hidden = true;
   ticketState.hidden = false;
   ticketState.dataset.status = ticket.status;
@@ -172,18 +248,34 @@ function setTicket(ticket) {
       : `Hay ${peopleAhead} personas delante de ti. La página se actualizará automáticamente.`,
     admitted: `¡Ya puedes entrar! Tu permiso caduca a las ${new Date(ticket.permitExpiresAt).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}.`,
     entered: 'Has entrado en la actividad. ¡Que la disfrutes!',
-    expired: 'El permiso ha caducado. Puedes volver a solicitar un turno.',
+    expired: ticket.permitExpiresAt
+      ? 'El permiso de admisión ha caducado. Puedes volver a solicitar un turno.'
+      : 'Tu turno ha caducado por inactividad. Puedes solicitar uno nuevo.',
     cancelled: 'Has salido de la fila. Puedes pedir otro turno cuando quieras.',
   };
-  $('#status-message').textContent = messages[ticket.status];
+  setTextIfChanged('#status-message', messages[ticket.status]);
   renderWaitEstimate(ticket);
   $('#progress-track').hidden = ticket.status !== 'waiting';
   $('#progress-bar').value = ticket.position ? Math.max(3, 100 / ticket.position) : 3;
   joinButton.hidden = !['expired', 'cancelled'].includes(ticket.status);
-  joinButton.disabled = currentState?.config.accepting === false && ['expired', 'cancelled'].includes(ticket.status);
+  updateJoinControl();
   enterButton.hidden = ticket.status !== 'admitted';
   leaveButton.hidden = ticket.status !== 'waiting';
-  if (ticket.status === 'expired') localStorage.removeItem(TICKET_KEY);
+  if (ticket.status === 'expired') removeStoredValue('local', TICKET_KEY);
+}
+
+function renderWaitingTimeoutNote() {
+  const note = $('#waiting-timeout-note');
+  const timeoutSeconds = currentState?.config.waitingTimeoutSeconds;
+  if (!Number.isInteger(timeoutSeconds) || (currentTicket && currentTicket.status !== 'waiting')) {
+    note.hidden = true;
+    return;
+  }
+  const duration = formatDuration(timeoutSeconds);
+  note.textContent = currentTicket
+    ? `Tu turno caduca tras ${duration} sin actividad. Mantén esta pestaña visible para renovarlo.`
+    : `Los turnos en espera caducan tras ${duration} sin actividad. Mantén esta pestaña abierta y visible si solicitas uno.`;
+  note.hidden = false;
 }
 
 async function refreshTicket() {
@@ -194,28 +286,25 @@ async function refreshTicket() {
   } catch (error) {
     if (error.status === 404) {
       hideNotice('connection');
-      localStorage.removeItem(TICKET_KEY);
+      removeStoredValue('local', TICKET_KEY);
       ticketId = null;
       currentTicket = null;
       ticketState.hidden = true;
       $('#empty-state').hidden = false;
       $('#status-pill').textContent = 'SIN TURNO';
       joinButton.hidden = false;
-      joinButton.disabled = currentState?.config.accepting === false;
       enterButton.hidden = true;
       leaveButton.hidden = true;
       $('#wait-estimate').hidden = true;
-      if (currentState?.config.accepting === false) {
-        showNotice('Esta actividad no acepta turnos nuevos en este momento.', 'queue-closed');
-      } else hideNotice('queue-closed');
+      updateJoinControl();
       return true;
     }
     if (error.status === 400 || error.status === 403) {
-      $('#status-message').textContent = error.message;
+      setTextIfChanged('#status-message', error.message);
       showNotice(error.message, 'activity');
       return false;
     }
-    $('#status-message').textContent = 'No hay conexión con la sala. Conservamos tu turno y volveremos a intentarlo.';
+    setTextIfChanged('#status-message', 'No hay conexión con la sala. Conservamos tu turno y volveremos a intentarlo.');
     showNotice('No hay conexión con la sala. Conservamos tu turno y volveremos a intentarlo.', 'connection');
     return false;
   }
@@ -232,30 +321,28 @@ async function refreshState() {
     delete $('.live').dataset.rejected;
     $('#waiting-count').textContent = state.metrics.waiting;
     $('#admitted-count').textContent = state.metrics.admitted;
+    $('#expired-count').textContent = state.metrics.expired;
     $('#cancelled-count').textContent = state.metrics.cancelled;
     $('#places-count').textContent = `${state.metrics.occupied}/${state.config.capacity}`;
     $('#errors-count').textContent = state.metrics.errors;
     $('#latency-value').textContent = `${state.metrics.averageLatencyMs} ms`;
+    renderWaitingTimeoutNote();
     const architectureNames = {
       memory: 'MEMORIA',
       redis: 'REDIS',
       'cloudflare-durable-objects': 'CLOUDFLARE DO',
     };
     $('#storage-mode').textContent = `ARQUITECTURA: ${architectureNames[state.storage] ?? state.storage.toUpperCase()}`;
+    const queueFull = state.metrics.waiting >= state.config.maxWaitingTickets;
     const admissionStatus = !state.config.accepting
       ? 'COLA CERRADA'
-      : state.config.paused ? 'ADMISIONES PAUSADAS' : 'ADMISIONES ACTIVAS';
+      : state.config.paused ? 'ADMISIONES PAUSADAS' : queueFull ? 'COLA LLENA' : 'ADMISIONES ACTIVAS';
     const admissionStatusElement = $('#admission-status');
     if (admissionStatusElement.textContent !== admissionStatus) admissionStatusElement.textContent = admissionStatus;
     $('.live').dataset.paused = String(state.config.paused);
     $('.live').dataset.accepting = String(state.config.accepting);
-    const hasActiveTicket = currentTicket && !['expired', 'cancelled'].includes(currentTicket.status);
-    joinButton.disabled = !state.config.accepting && !hasActiveTicket;
-    if (!state.config.accepting && !hasActiveTicket) {
-      showNotice('Esta actividad no acepta turnos nuevos en este momento.', 'queue-closed');
-    } else {
-      hideNotice('queue-closed');
-    }
+    $('.live').dataset.full = String(queueFull);
+    updateJoinControl();
     if (currentTicket) renderWaitEstimate(currentTicket);
     for (const [name, value] of Object.entries(state.config)) {
       const input = $(`[name="${name}"]`);
@@ -268,12 +355,12 @@ async function refreshState() {
   } catch (error) {
     $('#waiting-count').textContent = '…';
     if (error.status === 400 || error.status === 403) {
-      $('#admission-status').textContent = error.status === 403 ? 'ACTIVIDAD NO PERMITIDA' : 'ID DE ACTIVIDAD NO VÁLIDO';
+      setTextIfChanged('#admission-status', error.status === 403 ? 'ACTIVIDAD NO PERMITIDA' : 'ID DE ACTIVIDAD NO VÁLIDO');
       $('.live').dataset.rejected = 'true';
       delete $('.live').dataset.offline;
       showNotice(error.message, 'activity');
     } else {
-      $('#admission-status').textContent = 'SIN CONEXIÓN';
+      setTextIfChanged('#admission-status', 'SIN CONEXIÓN');
       $('.live').dataset.offline = 'true';
       showNotice('No se puede conectar con la sala. Tu turno guardado se conservará mientras recuperamos la conexión.', 'connection');
     }
@@ -282,11 +369,36 @@ async function refreshState() {
 }
 
 async function poll() {
+  if (pollInFlight || document.hidden) return;
+  pollInFlight = true;
   const [stateAvailable, ticketAvailable] = await Promise.all([refreshState(), refreshTicket()]);
   if (stateAvailable && ticketAvailable) pollDelayMs = 1500;
   else pollDelayMs = Math.min(pollDelayMs * 2, 15_000);
-  setTimeout(poll, pollDelayMs);
+  pollInFlight = false;
+  if (document.hidden) return;
+  if (pollRequested) {
+    pollRequested = false;
+    pollTimer = setTimeout(poll, 0);
+  } else {
+    pollTimer = setTimeout(poll, pollDelayMs);
+  }
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+    return;
+  }
+  pollDelayMs = 1500;
+  if (pollInFlight) {
+    pollRequested = true;
+    return;
+  }
+  clearTimeout(pollTimer);
+  pollTimer = null;
+  poll();
+});
 
 function renderWaitEstimate(ticket) {
   const estimate = $('#wait-estimate');
@@ -316,6 +428,11 @@ function renderWaitEstimate(ticket) {
 
 function formatDuration(seconds) {
   if (seconds < 60) return `unos ${seconds} s`;
+  if (seconds >= 3600) {
+    const hours = Math.floor(seconds / 3600);
+    const remainingMinutes = Math.floor((seconds % 3600) / 60);
+    return remainingMinutes ? `unos ${hours} h y ${remainingMinutes} min` : `unos ${hours} h`;
+  }
   const minutes = Math.floor(seconds / 60);
   const remainingSeconds = seconds % 60;
   return remainingSeconds ? `unos ${minutes} min y ${remainingSeconds} s` : `unos ${minutes} min`;
@@ -329,8 +446,7 @@ joinButton.addEventListener('click', async () => {
   } catch (error) {
     showNotice(error.message, 'entry');
   } finally {
-    joinButton.disabled = currentState?.config.accepting === false
-      && (!currentTicket || ['expired', 'cancelled'].includes(currentTicket.status));
+    updateJoinControl();
   }
 });
 
@@ -339,7 +455,7 @@ enterButton.addEventListener('click', async () => {
   try {
     setTicket(await request(`/api/tickets/${ticketId}/enter`, { method: 'POST', body: '{}' }));
   } catch (error) {
-    $('#status-message').textContent = error.message;
+    setTextIfChanged('#status-message', error.message);
     await refreshTicket();
   } finally {
     enterButton.disabled = false;
@@ -352,7 +468,7 @@ leaveButton.addEventListener('click', async () => {
     setTicket(await request(`/api/tickets/${ticketId}`, { method: 'DELETE' }));
     await refreshState();
   } catch (error) {
-    $('#status-message').textContent = error.message;
+    setTextIfChanged('#status-message', error.message);
     await refreshTicket();
   } finally {
     leaveButton.disabled = false;
@@ -382,8 +498,8 @@ resetActivityButton.addEventListener('click', async () => {
   if (!window.confirm(`Se eliminarán los turnos y las métricas de ${activityName}. La configuración se conservará. Esta acción no se puede deshacer. ¿Continuar?`)) return;
 
   const adminToken = adminTokenInput.value.trim();
-  if (adminToken) sessionStorage.setItem('sala-espera-admin-token', adminToken);
-  else sessionStorage.removeItem('sala-espera-admin-token');
+  if (adminToken) writeStoredValue('session', 'sala-espera-admin-token', adminToken);
+  else removeStoredValue('session', 'sala-espera-admin-token');
   resetActivityButton.disabled = true;
   settingsSubmitButton.disabled = true;
   resetActivityButton.textContent = 'Reiniciando…';
@@ -412,14 +528,16 @@ settingsForm.addEventListener('submit', async (event) => {
   const formData = new FormData(event.currentTarget);
   const values = {
     capacity: Number(formData.get('capacity')),
+    maxWaitingTickets: Number(formData.get('maxWaitingTickets')),
+    waitingTimeoutSeconds: Number(formData.get('waitingTimeoutSeconds')),
     admissionsPerSecond: Number(formData.get('admissionsPerSecond')),
     permitTtlSeconds: Number(formData.get('permitTtlSeconds')),
     accepting: formData.get('accepting') === 'on',
     paused: formData.get('paused') === 'on',
   };
   const adminToken = String(formData.get('adminToken') ?? '').trim();
-  if (adminToken) sessionStorage.setItem('sala-espera-admin-token', adminToken);
-  else sessionStorage.removeItem('sala-espera-admin-token');
+  if (adminToken) writeStoredValue('session', 'sala-espera-admin-token', adminToken);
+  else removeStoredValue('session', 'sala-espera-admin-token');
   settingsSubmitButton.disabled = true;
   settingsSubmitButton.textContent = 'Guardando…';
   showSettingsFeedback('Guardando la configuración…', 'success');

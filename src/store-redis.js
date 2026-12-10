@@ -3,6 +3,22 @@ import { DEFAULT_TERMINAL_RETENTION_DAYS, terminalRetentionMilliseconds } from '
 
 const DEFAULT_TERMINAL_RETENTION_MS = terminalRetentionMilliseconds(DEFAULT_TERMINAL_RETENTION_DAYS);
 const TERMINAL_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+const ACTIVITY_HEARTBEAT_INTERVAL_MS = 30_000;
+
+const MIGRATE_WAITING_ACTIVITY = `
+local result = redis.call('HSCAN', KEYS[1], ARGV[1], 'COUNT', 1000)
+local cursor = result[1]
+local entries = result[2]
+for index = 1, #entries, 2 do
+  local id = entries[index]
+  local ticket = cjson.decode(entries[index + 1])
+  if ticket.status == 'waiting' and not redis.call('ZSCORE', KEYS[2], id) then
+    redis.call('ZADD', KEYS[2], tonumber(ticket.updatedAt or ticket.createdAt), id)
+  end
+end
+if cursor == '0' then redis.call('SET', KEYS[3], '1') end
+return cursor
+`;
 
 const EXPIRE_PERMITS = `
 local now = tonumber(ARGV[1])
@@ -21,7 +37,26 @@ for _, id in ipairs(expired) do
   end
   redis.call('ZREM', KEYS[1], id)
 end
-return #expired
+local waitingTimeoutSeconds = tonumber(redis.call('HGET', KEYS[7], 'waitingTimeoutSeconds') or '900')
+local cutoff = now - waitingTimeoutSeconds * 1000
+local inactive = redis.call('ZRANGEBYSCORE', KEYS[5], '-inf', cutoff)
+for _, id in ipairs(inactive) do
+  local raw = redis.call('HGET', KEYS[2], id)
+  if raw then
+    local ticket = cjson.decode(raw)
+    if ticket.status == 'waiting' and tonumber(ticket.updatedAt or ticket.createdAt) <= cutoff then
+      ticket.status = 'expired'
+      ticket.updatedAt = now
+      redis.call('HSET', KEYS[2], id, cjson.encode(ticket))
+      redis.call('ZREM', KEYS[4], id)
+      if redis.call('HGET', KEYS[6], ticket.clientId) == id then redis.call('HDEL', KEYS[6], ticket.clientId) end
+      redis.call('HINCRBY', KEYS[3], 'waiting', -1)
+      redis.call('HINCRBY', KEYS[3], 'expired', 1)
+    end
+  end
+  redis.call('ZREM', KEYS[5], id)
+end
+return #expired + #inactive
 `;
 
 const JOIN_TICKET = `
@@ -30,10 +65,21 @@ if existing then
   local raw = redis.call('HGET', KEYS[1], existing)
   if raw then
     local ticket = cjson.decode(raw)
-    if ticket.status ~= 'expired' and ticket.status ~= 'cancelled' then return raw end
+    if ticket.status ~= 'expired' and ticket.status ~= 'cancelled' then
+      local now = tonumber(ARGV[3])
+      if ticket.status == 'waiting' and now - tonumber(ticket.updatedAt or ticket.createdAt) >= tonumber(ARGV[4]) then
+        ticket.updatedAt = now
+        raw = cjson.encode(ticket)
+        redis.call('HSET', KEYS[1], existing, raw)
+        redis.call('ZADD', KEYS[7], now, existing)
+      end
+      return raw
+    end
   end
 end
 if redis.call('HGET', KEYS[6], 'accepting') == 'false' then return 'closed' end
+local maxWaiting = tonumber(redis.call('HGET', KEYS[6], 'maxWaitingTickets') or '10000')
+if redis.call('ZCARD', KEYS[4]) >= maxWaiting then return 'full' end
 local sequence = redis.call('INCR', KEYS[3])
 local ticket = {
   id = ARGV[2], clientId = ARGV[1], sequence = sequence,
@@ -43,6 +89,7 @@ local raw = cjson.encode(ticket)
 redis.call('HSET', KEYS[1], ticket.id, raw)
 redis.call('HSET', KEYS[2], ARGV[1], ticket.id)
 redis.call('ZADD', KEYS[4], sequence, ticket.id)
+redis.call('ZADD', KEYS[7], tonumber(ARGV[3]), ticket.id)
 redis.call('HINCRBY', KEYS[5], 'waiting', 1)
 redis.call('HINCRBY', KEYS[5], 'total', 1)
 return raw
@@ -58,12 +105,27 @@ if ticket.status == 'waiting' then
   raw = cjson.encode(ticket)
   redis.call('HSET', KEYS[1], ARGV[1], raw)
   redis.call('ZREM', KEYS[2], ARGV[1])
-  redis.call('HINCRBY', KEYS[3], 'waiting', -1)
-  redis.call('HINCRBY', KEYS[3], 'cancelled', 1)
+  redis.call('ZREM', KEYS[3], ARGV[1])
+  redis.call('HINCRBY', KEYS[4], 'waiting', -1)
+  redis.call('HINCRBY', KEYS[4], 'cancelled', 1)
 elseif ticket.status ~= 'cancelled' and ticket.status ~= 'expired' then
   return {'conflict', raw}
 end
 return {ticket.status, raw}
+`;
+
+const GET_TICKET = `
+local raw = redis.call('HGET', KEYS[1], ARGV[1])
+if not raw then return '' end
+local ticket = cjson.decode(raw)
+local now = tonumber(ARGV[2])
+if ticket.status == 'waiting' and now - tonumber(ticket.updatedAt or ticket.createdAt) >= tonumber(ARGV[3]) then
+  ticket.updatedAt = now
+  raw = cjson.encode(ticket)
+  redis.call('HSET', KEYS[1], ARGV[1], raw)
+  redis.call('ZADD', KEYS[3], now, ARGV[1])
+end
+return raw
 `;
 
 const ADMIT_WAITING = `
@@ -111,6 +173,7 @@ for _, id in ipairs(ids) do
       ticket.permitExpiresAt = expires
       redis.call('HSET', KEYS[1], id, cjson.encode(ticket))
       redis.call('ZREM', KEYS[2], id)
+      redis.call('ZREM', KEYS[9], id)
       redis.call('ZADD', KEYS[3], expires, id)
       redis.call('HINCRBY', KEYS[6], 'waiting', -1)
       redis.call('HINCRBY', KEYS[6], 'admitted', 1)
@@ -171,6 +234,7 @@ for index = 1, #entries, 2 do
     redis.call('ZREM', KEYS[3], id)
     redis.call('ZREM', KEYS[4], id)
     redis.call('ZREM', KEYS[5], id)
+    redis.call('ZREM', KEYS[7], id)
     removed = removed + 1
   end
 end
@@ -197,6 +261,8 @@ export class RedisStore {
       clients: `${this.prefix}:clients`,
       sequence: `${this.prefix}:sequence`,
       waiting: `${this.prefix}:waiting`,
+      waitingActivity: `${this.prefix}:waiting-activity`,
+      waitingActivityReady: `${this.prefix}:waiting-activity-ready`,
       permits: `${this.prefix}:permits`,
       entered: `${this.prefix}:entered`,
       config: `${this.prefix}:config`,
@@ -215,6 +281,15 @@ export class RedisStore {
     for (const [key, value] of Object.entries(this.defaultConfig)) {
       await this.client.hSetNX(this.keys.config, key, String(value));
     }
+    if (!await this.client.exists(this.keys.waitingActivityReady)) {
+      let cursor = '0';
+      do {
+        cursor = String(await this.client.eval(MIGRATE_WAITING_ACTIVITY, {
+          keys: [this.keys.tickets, this.keys.waitingActivity, this.keys.waitingActivityReady],
+          arguments: [cursor],
+        }));
+      } while (cursor !== '0');
+    }
     for (const key of ['waiting', 'admitted', 'entered', 'expired', 'cancelled', 'total', 'requests', 'errors', 'latencyTotalMs']) {
       await this.client.hSetNX(this.keys.metrics, key, '0');
     }
@@ -232,10 +307,11 @@ export class RedisStore {
   async join(clientId, now, id) {
     await this.expirePermits(now);
     const raw = await this.client.eval(JOIN_TICKET, {
-      keys: [this.keys.tickets, this.keys.clients, this.keys.sequence, this.keys.waiting, this.keys.metrics, this.keys.config],
-      arguments: [clientId, id, String(now)],
+      keys: [this.keys.tickets, this.keys.clients, this.keys.sequence, this.keys.waiting, this.keys.metrics, this.keys.config, this.keys.waitingActivity],
+      arguments: [clientId, id, String(now), String(ACTIVITY_HEARTBEAT_INTERVAL_MS)],
     });
-    if (raw === 'closed') return null;
+    if (raw === 'closed') return { joinError: 'closed' };
+    if (raw === 'full') return { joinError: 'full' };
     const ticket = JSON.parse(raw);
     const rank = ticket.status === 'waiting' ? await this.client.zRank(this.keys.waiting, ticket.id) : null;
     const position = rank === null ? null : rank + 1;
@@ -244,14 +320,17 @@ export class RedisStore {
 
   async expirePermits(now) {
     return this.client.eval(EXPIRE_PERMITS, {
-      keys: [this.keys.permits, this.keys.tickets, this.keys.metrics],
+      keys: [this.keys.permits, this.keys.tickets, this.keys.metrics, this.keys.waiting, this.keys.waitingActivity, this.keys.clients, this.keys.config],
       arguments: [String(now)],
     });
   }
 
   async getTicket(id, now) {
     await this.expirePermits(now);
-    const raw = await this.client.hGet(this.keys.tickets, id);
+    const raw = await this.client.eval(GET_TICKET, {
+      keys: [this.keys.tickets, this.keys.waiting, this.keys.waitingActivity],
+      arguments: [id, String(now), String(ACTIVITY_HEARTBEAT_INTERVAL_MS)],
+    });
     if (!raw) return null;
     const ticket = JSON.parse(raw);
     const rank = ticket.status === 'waiting' ? await this.client.zRank(this.keys.waiting, id) : null;
@@ -259,6 +338,7 @@ export class RedisStore {
   }
 
   async enter(id, now) {
+    await this.expirePermits(now);
     const [status, raw] = await this.client.eval(ENTER_TICKET, {
       keys: [this.keys.tickets, this.keys.permits, this.keys.entered, this.keys.metrics],
       arguments: [id, String(now)],
@@ -270,7 +350,7 @@ export class RedisStore {
   async cancel(id, now) {
     await this.expirePermits(now);
     const [status, raw] = await this.client.eval(CANCEL_TICKET, {
-      keys: [this.keys.tickets, this.keys.waiting, this.keys.metrics],
+      keys: [this.keys.tickets, this.keys.waiting, this.keys.waitingActivity, this.keys.metrics],
       arguments: [id, String(now)],
     });
     if (status === 'not_found') return { status };
@@ -286,7 +366,7 @@ export class RedisStore {
 
   async reset() {
     await this.client.eval(RESET_ACTIVITY, {
-      keys: [this.keys.tickets, this.keys.clients, this.keys.sequence, this.keys.waiting, this.keys.permits,
+      keys: [this.keys.tickets, this.keys.clients, this.keys.sequence, this.keys.waiting, this.keys.waitingActivity, this.keys.permits,
         this.keys.entered, this.keys.rateWindow, this.keys.rateCount, this.keys.cleanupCursor, this.keys.metrics],
       arguments: [],
     });
@@ -295,13 +375,14 @@ export class RedisStore {
   }
 
   async processAdmissions(now) {
+    await this.expirePermits(now);
     const admitted = await this.client.eval(ADMIT_WAITING, {
-      keys: [this.keys.tickets, this.keys.waiting, this.keys.permits, this.keys.entered, this.keys.config, this.keys.metrics, this.keys.rateWindow, this.keys.rateCount],
+      keys: [this.keys.tickets, this.keys.waiting, this.keys.permits, this.keys.entered, this.keys.config, this.keys.metrics, this.keys.rateWindow, this.keys.rateCount, this.keys.waitingActivity],
       arguments: [String(now)],
     });
     if (now >= this.nextTerminalCleanupAt) {
       const [cursor] = await this.client.eval(CLEAN_TERMINAL_TICKETS, {
-        keys: [this.keys.tickets, this.keys.clients, this.keys.waiting, this.keys.permits, this.keys.entered, this.keys.cleanupCursor],
+        keys: [this.keys.tickets, this.keys.clients, this.keys.waiting, this.keys.permits, this.keys.entered, this.keys.cleanupCursor, this.keys.waitingActivity],
         arguments: [String(now - this.terminalRetentionMs)],
       });
       this.nextTerminalCleanupAt = now + (String(cursor) === '0' ? TERMINAL_CLEANUP_INTERVAL_MS : 1000);

@@ -84,7 +84,12 @@ for (let round = 0; round < options.polls; round += 1) {
 
 const after = await safelyGetState();
 const successfulSamples = samples.filter((sample) => sample.ok);
-const failedSamples = samples.filter((sample) => !sample.ok);
+const queueLimitRejections = samples.filter((sample) =>
+  sample.operation === 'POST /api/join' && sample.status === 429,
+);
+const failedSamples = samples.filter((sample) => !sample.ok &&
+  !(options.allowFull && sample.operation === 'POST /api/join' && sample.status === 429),
+);
 const durations = samples.map((sample) => sample.durationMs);
 const retryPassed = retryResults.filter((result) => result.passed).length;
 const admissionsPerSecond = new Map();
@@ -93,8 +98,10 @@ for (const admittedAt of observedAdmissions.values()) {
   admissionsPerSecond.set(second, (admissionsPerSecond.get(second) ?? 0) + 1);
 }
 const observedAdmissionRateSampled = observedAdmissions.size > 0;
-const observedAdmissionRatePassed = Boolean(after && observedAdmissionRateSampled && [...admissionsPerSecond.values()]
-  .every((count) => count <= after.config.admissionsPerSecond));
+const admissionRateCheckApplicable = joined.size > 0 || !options.allowFull;
+const observedAdmissionRatePassed = Boolean(after && (!admissionRateCheckApplicable ||
+  (observedAdmissionRateSampled && [...admissionsPerSecond.values()]
+    .every((count) => count <= after.config.admissionsPerSecond))));
 const byOperation = samples.reduce((groups, sample) => {
   (groups[sample.operation] ??= []).push(sample);
   return groups;
@@ -109,6 +116,7 @@ const report = {
     concurrency: options.concurrency,
     statusPollsPerUser: options.polls,
     pauseBetweenPollsMs: options.pauseMs,
+    allowFull: options.allowFull,
     startedAt: runStartedIso,
     durationSeconds: round(elapsedSeconds, 2),
   },
@@ -116,6 +124,7 @@ const report = {
     total: samples.length,
     successful: successfulSamples.length,
     failed: failedSamples.length,
+    rejectedAtQueueLimit: queueLimitRejections.length,
     requestsPerSecond: round(samples.length / elapsedSeconds, 2),
     latencyMs: {
       average: round(mean(durations)),
@@ -132,9 +141,13 @@ const report = {
   },
   checks: {
     joinsCreated: joined.size,
+    joinsRejectedAtQueueLimit: queueLimitRejections.length,
     idempotentRetriesPassed: retryPassed,
-    idempotencyPassed: joined.size === options.users && retryPassed === retryResults.length && retryResults.length === joined.size,
+    idempotencyPassed: joined.size + (options.allowFull ? queueLimitRejections.length : 0) === options.users &&
+      retryPassed === retryResults.length && retryResults.length === joined.size,
     capacityInvariantPassed: Boolean(after && after.metrics.occupied <= after.config.capacity),
+    waitingLimitInvariantPassed: Boolean(after && after.metrics.waiting <= after.config.maxWaitingTickets),
+    admissionRateCheckApplicable,
     observedAdmissionRateSampled,
     observedAdmissionRatePassed,
     queueOrderPassed: Boolean(after && after.queue.every((ticket, index, queue) =>
@@ -148,7 +161,8 @@ const report = {
 const failedChecks = [
   ['idempotencyPassed', report.checks.idempotencyPassed],
   ['capacityInvariantPassed', report.checks.capacityInvariantPassed],
-  ['observedAdmissionRateSampled', report.checks.observedAdmissionRateSampled],
+  ['waitingLimitInvariantPassed', report.checks.waitingLimitInvariantPassed],
+  ['observedAdmissionRateSampled', !report.checks.admissionRateCheckApplicable || report.checks.observedAdmissionRateSampled],
   ['observedAdmissionRatePassed', report.checks.observedAdmissionRatePassed],
   ['queueOrderPassed', report.checks.queueOrderPassed],
 ].filter(([, passed]) => !passed).map(([name]) => name);
@@ -168,11 +182,16 @@ function parseArgs(args) {
     concurrency: 10,
     polls: 2,
     pauseMs: 1000,
+    allowFull: false,
   };
   const mapping = { '--url': 'url', '--event': 'eventId', '--users': 'users', '--concurrency': 'concurrency', '--polls': 'polls', '--pause-ms': 'pauseMs' };
   for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === '--allow-full') {
+      config.allowFull = true;
+      continue;
+    }
     if (args[index] === '--help' || args[index] === '-h') {
-      console.log('Uso: npm run load -- [--url URL] [--event ID] [--users N] [--concurrency N] [--polls N] [--pause-ms N]');
+      console.log('Uso: npm run load -- [--url URL] [--event ID] [--users N] [--concurrency N] [--polls N] [--pause-ms N] [--allow-full]');
       process.exit(0);
     }
     const key = mapping[args[index]];

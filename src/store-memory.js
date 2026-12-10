@@ -8,7 +8,7 @@ export class MemoryStore {
     this.config = { ...defaultConfig };
     this.tickets = new Map();
     this.clientTickets = new Map();
-    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, expired: 0, cancelled: 0, entered: 0 };
+    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, waiting: 0, expired: 0, cancelled: 0, entered: 0 };
     this.sequence = 1;
     this.admissionWindow = -1;
     this.admittedThisSecond = 0;
@@ -25,8 +25,14 @@ export class MemoryStore {
   }
 
   expirePermits(now) {
+    const waitingCutoff = now - this.config.waitingTimeoutSeconds * 1000;
     for (const ticket of this.tickets.values()) {
-      if (ticket.status === 'admitted' && ticket.permitExpiresAt <= now) {
+      if (ticket.status === 'waiting' && ticket.updatedAt <= waitingCutoff) {
+        ticket.status = 'expired';
+        ticket.updatedAt = now;
+        this.metrics.expired += 1;
+        this.metrics.waiting -= 1;
+      } else if (ticket.status === 'admitted' && ticket.permitExpiresAt <= now) {
         ticket.status = 'expired';
         ticket.updatedAt = now;
         this.metrics.expired += 1;
@@ -49,18 +55,24 @@ export class MemoryStore {
   async join(clientId, now, id) {
     this.expirePermits(now);
     let ticket = this.tickets.get(this.clientTickets.get(clientId));
-    if (ticket && ticket.status !== 'expired' && ticket.status !== 'cancelled') return this.publicTicket(ticket);
-    if (!this.config.accepting) return null;
+    if (ticket && ticket.status !== 'expired' && ticket.status !== 'cancelled') {
+      if (ticket.status === 'waiting') ticket.updatedAt = now;
+      return this.publicTicket(ticket);
+    }
+    if (!this.config.accepting) return { joinError: 'closed' };
+    if (this.metrics.waiting >= this.config.maxWaitingTickets) return { joinError: 'full' };
     ticket = { id, clientId, sequence: this.sequence++, status: 'waiting', createdAt: now, updatedAt: now };
     this.tickets.set(ticket.id, ticket);
     this.clientTickets.set(clientId, ticket.id);
     this.metrics.total += 1;
+    this.metrics.waiting += 1;
     return this.publicTicket(ticket);
   }
 
   async getTicket(id, now) {
     this.expirePermits(now);
     const ticket = this.tickets.get(id);
+    if (ticket?.status === 'waiting') ticket.updatedAt = now;
     return ticket ? this.publicTicket(ticket) : null;
   }
 
@@ -85,6 +97,7 @@ export class MemoryStore {
       ticket.status = 'cancelled';
       ticket.updatedAt = now;
       this.metrics.cancelled += 1;
+      this.metrics.waiting -= 1;
     } else if (ticket.status !== 'cancelled' && ticket.status !== 'expired') {
       return { status: 'conflict', ticket: this.publicTicket(ticket) };
     }
@@ -100,7 +113,7 @@ export class MemoryStore {
     this.tickets.clear();
     this.clientTickets.clear();
     this.sequence = 1;
-    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, expired: 0, cancelled: 0, entered: 0 };
+    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, waiting: 0, expired: 0, cancelled: 0, entered: 0 };
     this.lastTerminalCleanupAt = 0;
     this.admissionWindow = -1;
     this.admittedThisSecond = 0;
@@ -130,6 +143,7 @@ export class MemoryStore {
       ticket.permitExpiresAt = now + this.config.permitTtlSeconds * 1000;
     }
     this.admittedThisSecond += admittedNow.length;
+    this.metrics.waiting -= admittedNow.length;
   }
 
   async getState(now) {

@@ -69,7 +69,7 @@ $env:ADMIN_TOKEN = 'elige-un-secreto-largo'
 npm start
 ```
 
-Docker Compose también lee `ADMIN_TOKEN`, `ALLOWED_EVENT_IDS` y `TERMINAL_RETENTION_DAYS` del entorno del host. Para limitar las actividades en Compose, por ejemplo, en PowerShell define `$env:ALLOWED_EVENT_IDS = 'sala-espera-compose,prueba-*'` antes de levantarlo; si no defines la variable, seguirá aceptando cualquier ID válido. Para proteger los ajustes, define `$env:ADMIN_TOKEN` antes de `docker compose up --build`. Para desarrollo local con Wrangler, puedes definir `ADMIN_TOKEN` en `.dev.vars`; ese archivo queda excluido de Git. En Cloudflare, configura `ADMIN_TOKEN` como un secreto del Worker desde el panel y escribe el mismo valor en el campo del panel de la aplicación. No guardes el secreto en `wrangler.jsonc` ni en el repositorio.
+Docker Compose también lee `ADMIN_TOKEN`, `ALLOWED_EVENT_IDS`, `MAX_WAITING_TICKETS` y `TERMINAL_RETENTION_DAYS` del entorno del host. Para limitar las actividades en Compose, por ejemplo, en PowerShell define `$env:ALLOWED_EVENT_IDS = 'sala-espera-compose,prueba-*'` antes de levantarlo; si no defines la variable, seguirá aceptando cualquier ID válido. Para proteger los ajustes, define `$env:ADMIN_TOKEN` antes de `docker compose up --build`. Para desarrollo local con Wrangler, puedes definir `ADMIN_TOKEN` en `.dev.vars`; ese archivo queda excluido de Git. En Cloudflare, configura `ADMIN_TOKEN` como un secreto del Worker desde el panel y escribe el mismo valor en el campo del panel de la aplicación. No guardes el secreto en `wrangler.jsonc` ni en el repositorio.
 
 Para levantar la API tradicional y Redis persistente con un único comando, usa:
 
@@ -86,6 +86,8 @@ npm run load -- --event prueba-1 --users 50 --concurrency 10 --polls 3 --pause-m
 ```
 
 El generador hace una ráfaga de entradas, repite cada entrada con la misma identidad y consulta cada turno. `--event` permite aislar sus datos del resto de actividades. Imprime un informe JSON por consola con `validation.failedChecks`; devuelve un código de salida distinto de cero si falla una solicitud o alguna comprobación de idempotencia, aforo, ritmo observado u orden de la fila. El ritmo necesita observar al menos una admisión para considerarse válido. Limita la ejecución a un máximo de 10000 visitantes y 500 solicitudes simultáneas; empieza con los valores predeterminados antes de aumentarlos.
+
+Para verificar la cola limitada, añade `--allow-full`: las respuestas HTTP 429 a nuevos turnos se contabilizan como rechazos esperados y la ejecución comprueba que la espera no supera `maxWaitingTickets`. Si no se crea ningún turno nuevo porque la cola ya estaba llena, el ritmo de admisión aparece como «No aplica»; cuando sí se crean turnos, esa comprobación sigue siendo obligatoria. Sin esa opción, un 429 marca la ejecución como fallida.
 
 ### Versión tradicional con Redis
 
@@ -128,7 +130,7 @@ Con ambas API en marcha, ejecuta el mismo escenario de forma secuencial contra c
 npm run compare -- --traditional http://localhost:3000 --edge http://localhost:8787 --event prueba-1 --repeats 5 --users 50 --concurrency 10 --polls 3 --out results/comparison.json
 ```
 
-El comando reutiliza el generador de carga y hace tres repeticiones por defecto. Alterna qué arquitectura empieza y usa actividades independientes con sufijos `-r1`, `-r2`, etc. `--repeats N` permite entre 1 y 20 repeticiones; `--event PREFIJO` elige el prefijo (si se omite, genera uno aleatorio). El informe JSON conserva cada ejecución y el Markdown resume las medianas de caudal y latencia, además de mostrar los resultados individuales y las comprobaciones de idempotencia, aforo, orden y ritmo. Los datos de cada actividad permanecen en Redis o Durable Objects después de la prueba; utiliza un prefijo reconocible para encontrarlos. En el cambio porcentual, un valor positivo en solicitudes/segundo favorece edge; en latencia positiva significa que edge tardó más.
+El comando reutiliza el generador de carga y hace tres repeticiones por defecto. Alterna qué arquitectura empieza y usa actividades independientes con sufijos `-r1`, `-r2`, etc. `--repeats N` permite entre 1 y 20 repeticiones; `--event PREFIJO` elige el prefijo (si se omite, genera uno aleatorio). El informe JSON conserva cada ejecución y el Markdown resume las medianas de caudal y latencia, además de mostrar los resultados individuales y las comprobaciones de idempotencia, aforo, límite de espera, orden y ritmo. Añade `--allow-full` para aceptar los HTTP 429 esperados al alcanzar el máximo de turnos. Los datos de cada actividad permanecen en Redis o Durable Objects después de la prueba; utiliza un prefijo reconocible para encontrarlos. En el cambio porcentual, un valor positivo en solicitudes/segundo favorece edge; en latencia positiva significa que edge tardó más.
 
 ### Resultados iniciales
 
@@ -170,10 +172,10 @@ Como orden de magnitud, la ejecución local de 200 visitantes hizo 1202 llamadas
 
 Por tanto, el prototipo identifica los componentes y medidores que afectan al coste, pero no declara ganadora a ninguna arquitectura en precio. Las tarifas cambian y deben revisarse antes de desplegar; precios oficiales consultados el 10-12-2026: [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) y [Redis Cloud](https://redis.io/pricing/).
 
-Los valores iniciales también se pueden cambiar con `PORT`, `CAPACITY`, `ADMISSIONS_PER_SECOND`, `PERMIT_TTL_SECONDS` y `ACCEPTING` (`true` por defecto). Por ejemplo:
+Los valores iniciales también se pueden cambiar con `PORT`, `CAPACITY`, `MAX_WAITING_TICKETS`, `WAITING_TIMEOUT_SECONDS`, `ADMISSIONS_PER_SECOND`, `PERMIT_TTL_SECONDS` y `ACCEPTING` (`true` por defecto). El máximo de espera predeterminado es 10000 y puede ajustarse entre 1 y 1000000; también se cambia desde el panel de operador. Los turnos en espera caducan tras 900 segundos sin actividad por defecto; cada consulta de turno renueva la actividad y el límite configurable va de 60 a 86400 segundos. El valor se puede cambiar desde el panel de operador. Por ejemplo:
 
 ```bash
-CAPACITY=5 ADMISSIONS_PER_SECOND=1 PERMIT_TTL_SECONDS=20 npm start
+CAPACITY=5 WAITING_TIMEOUT_SECONDS=600 ADMISSIONS_PER_SECOND=1 PERMIT_TTL_SECONDS=20 npm start
 ```
 
 En PowerShell, usa `$env:CAPACITY=5` (y los nombres equivalentes) antes de `npm start`.
@@ -182,17 +184,19 @@ En PowerShell, usa `$env:CAPACITY=5` (y los nombres equivalentes) antes de `npm 
 
 El contrato OpenAPI 3.1 de las rutas, parámetros, respuestas, errores y modelos está en [`openapi.yaml`](openapi.yaml).
 
+`WAITING_TIMEOUT_SECONDS` configura la caducidad por inactividad en Node.js, Docker Compose y Wrangler (900 segundos por defecto, de 60 a 86400). Las consultas de `GET /api/tickets/:id` renuevan el turno; los turnos inactivos se marcan como caducados y cuentan en `queue_expired_tickets_total`. La interfaz distingue esta caducidad de la de un permiso de admisión y muestra el total de caducados en el panel. La métrica `queue_waiting_timeout_seconds` expone el límite activo.
+
 La API y los recursos estáticos incluyen una política CSP que limita scripts, estilos, fuentes y conexiones; también prohíben el framing, el sniffing de tipos MIME y el acceso del navegador a cámara, micrófono y geolocalización.
 
 - `GET /api/state`: configuración y métricas de la simulación.
 - `GET /api/metrics`: métricas agregadas en formato Prometheus 0.0.4 para scraping; admite el mismo parámetro `?event=...` que el resto de rutas.
-- `POST /api/join` con `{"clientId":"identificador-estable"}`: crea o recupera el turno del visitante; devuelve HTTP 409 si la cola está cerrada y el visitante no tiene ya un turno activo.
+- `POST /api/join` con `{"clientId":"identificador-estable"}`: crea o recupera el turno del visitante; devuelve HTTP 409 si la cola está cerrada y HTTP 429 si alcanzó el máximo de espera. Quien ya tiene turno activo puede recuperarlo aunque la cola esté cerrada o llena.
 - `GET /api/tickets/:id`: consulta posición y estado. El resumen público de `/api/state` muestra posición y hora de entrada, pero no revela IDs de turnos.
 - `DELETE /api/tickets/:id`: cancela un turno que sigue esperando; repetir la petición es seguro. Los turnos admitidos o ya consumidos no se cancelan.
 - `POST /api/tickets/:id/enter`: consume el permiso de admisión.
-- `PATCH /api/settings`: actualiza `capacity`, `admissionsPerSecond`, `permitTtlSeconds`, `paused` o `accepting` (los dos últimos son booleanos).
+- `PATCH /api/settings`: actualiza `capacity`, `maxWaitingTickets`, `waitingTimeoutSeconds`, `admissionsPerSecond`, `permitTtlSeconds`, `paused` o `accepting` (los dos últimos son booleanos). `waitingTimeoutSeconds` determina cuánto puede permanecer inactivo un turno antes de caducar.
 - `POST /api/reset`: elimina los turnos y reinicia las métricas de la actividad seleccionada; conserva la configuración.
-- `GET /api/health`: estado del proceso.
+- `GET /api/health`: disponibilidad del almacenamiento y nombre del backend activo.
 
 `GET /api/health` también informa qué almacenamiento está activo (`memory`, `redis` o `cloudflare-durable-objects`).
 
@@ -202,7 +206,7 @@ Cuando `ADMIN_TOKEN` está configurado, `PATCH /api/settings` y `POST /api/reset
 
 Los detalles de turnos consumidos, caducados y cancelados se eliminan automáticamente después del plazo definido en `TERMINAL_RETENTION_DAYS`, cuyo valor predeterminado es siete días. Configura un entero de 1 a 365 días en el entorno de Node.js/Docker Compose o en `wrangler.jsonc`; los valores ausentes o inválidos vuelven a siete días. Las métricas acumuladas se conservan; el total de admisiones consumidas sigue contando para el aforo aunque se elimine el detalle del turno. Por eso, consultar un turno terminado después de ese plazo devuelve HTTP 404.
 
-La interfaz permite salir de la fila antes de la admisión. La cancelación libera la posición de espera inmediatamente, aparece en la métrica «Salieron» y el mismo navegador puede pedir un turno nuevo; después de la admisión, el sistema devuelve HTTP 409 para no liberar una plaza mientras el permiso aún está vigente. Desde la configuración también se puede cerrar la cola a nuevos turnos o pausar las admisiones: cerrar la cola conserva y sigue procesando los turnos existentes, mientras que pausar detiene su avance. Los permisos ya emitidos conservan su caducidad. Para turnos dentro de las plazas disponibles, la pantalla muestra una orientación de espera basada en el ritmo configurado. No da una ETA cuando la pausa está activa, el aforo está completo o las plazas disponibles no alcanzan la posición del turno. El panel registra hasta 60 lecturas recientes de personas esperando y plazas ocupadas; el historial se puede descargar como CSV, permanece en la pestaña actual y se reinicia al recargar. El navegador conserva el identificador de turno ante errores temporales, limita cada solicitud a ocho segundos y espacia los sondeos cuando el servicio falla.
+La interfaz permite salir de la fila antes de la admisión. La cancelación libera la posición de espera inmediatamente, aparece en la métrica «Salieron» y el mismo navegador puede pedir un turno nuevo; después de la admisión, el sistema devuelve HTTP 409 para no liberar una plaza mientras el permiso aún está vigente. Desde la configuración también se puede cerrar la cola a nuevos turnos o pausar las admisiones: cerrar la cola conserva y sigue procesando los turnos existentes, mientras que pausar detiene su avance. Los permisos ya emitidos conservan su caducidad. Para turnos dentro de las plazas disponibles, la pantalla muestra una orientación de espera basada en el ritmo configurado. No da una ETA cuando la pausa está activa, el aforo está completo o las plazas disponibles no alcanzan la posición del turno. El panel registra hasta 60 lecturas recientes de personas esperando y plazas ocupadas; el historial se puede descargar como CSV, permanece en la pestaña actual y se reinicia al recargar. El navegador conserva el identificador de turno ante errores temporales, limita cada solicitud a ocho segundos, espacia los sondeos cuando el servicio falla y los pausa mientras la pestaña está oculta. Si el navegador bloquea `localStorage`, conserva el turno en memoria mientras la pestaña siga abierta y avisa que puede perderse al recargar.
 
 ## Terminado cuando
 

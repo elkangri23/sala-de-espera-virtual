@@ -7,16 +7,21 @@ const DEFAULTS = {
   capacity: 10,
   admissionsPerSecond: 2,
   permitTtlSeconds: 30,
+  maxWaitingTickets: 10_000,
+  waitingTimeoutSeconds: 900,
   paused: false,
   accepting: true,
 };
 const TERMINAL_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 const TERMINAL_CLEANUP_BATCH_SIZE = 500;
+const ACTIVITY_HEARTBEAT_INTERVAL_MS = 30_000;
 const MAX_JSON_BODY_BYTES = 16_384;
 const CONFIG_ENV = {
   capacity: 'CAPACITY',
   admissionsPerSecond: 'ADMISSIONS_PER_SECOND',
   permitTtlSeconds: 'PERMIT_TTL_SECONDS',
+  maxWaitingTickets: 'MAX_WAITING_TICKETS',
+  waitingTimeoutSeconds: 'WAITING_TIMEOUT_SECONDS',
   paused: 'PAUSED',
   accepting: 'ACCEPTING',
 };
@@ -80,7 +85,11 @@ export class QueueDurableObject extends DurableObject {
       for (const [name, fallback] of Object.entries(DEFAULTS)) {
         const value = ['paused', 'accepting'].includes(name)
           ? booleanValue(env[CONFIG_ENV[name]], fallback) ? 1 : 0
-          : positiveInt(env[CONFIG_ENV[name]] ?? fallback, fallback);
+          : ['maxWaitingTickets', 'waitingTimeoutSeconds'].includes(name)
+            ? boundedInt(env[CONFIG_ENV[name]] ?? fallback, fallback,
+              name === 'maxWaitingTickets' ? 1_000_000 : 86_400,
+              name === 'waitingTimeoutSeconds' ? 60 : 1)
+            : positiveInt(env[CONFIG_ENV[name]] ?? fallback, fallback);
         sql.exec('INSERT OR IGNORE INTO config (name, value) VALUES (?, ?)', name, value);
       }
       for (const name of ['requests', 'errors', 'latency_total_ms', 'total', 'entered', 'expired', 'cancelled', 'admission_window', 'admission_count']) {
@@ -121,6 +130,7 @@ export class QueueDurableObject extends DurableObject {
     try {
       await this.pruneTerminalTickets(Date.now());
       if (request.method === 'GET' && path === '/api/health') {
+        this.ctx.storage.sql.exec('SELECT 1 AS ready').one();
         return sendJson(200, { status: 'ok', storage: 'cloudflare-durable-objects' });
       }
       if (request.method === 'GET' && path === '/api/metrics') {
@@ -136,7 +146,8 @@ export class QueueDurableObject extends DurableObject {
           return sendJson(400, { error: 'clientId debe tener entre 8 y 100 caracteres.' });
         }
         const ticket = await this.join(clientId, Date.now());
-        if (!ticket) return sendJson(409, { error: 'Esta actividad no acepta turnos nuevos en este momento.' });
+        if (ticket?.joinError === 'closed') return sendJson(409, { error: 'Esta actividad no acepta turnos nuevos en este momento.' });
+        if (ticket?.joinError === 'full') return sendJson(429, { error: 'La cola ha alcanzado el máximo de turnos en espera.' });
         return sendJson(200, ticket);
       }
       if (request.method === 'GET' && path.startsWith('/api/tickets/')) {
@@ -175,8 +186,10 @@ export class QueueDurableObject extends DurableObject {
             continue;
           }
           const value = Number(body[name]);
-          if (!Number.isInteger(value) || value < 1 || value > 10_000) {
-            return sendJson(400, { error: `${name} debe ser un entero entre 1 y 10000.` });
+          const minimum = name === 'waitingTimeoutSeconds' ? 60 : 1;
+          const maximum = name === 'maxWaitingTickets' ? 1_000_000 : name === 'waitingTimeoutSeconds' ? 86_400 : 10_000;
+          if (!Number.isInteger(value) || value < minimum || value > maximum) {
+            return sendJson(400, { error: `${name} debe ser un entero entre ${minimum} y ${maximum}.` });
           }
           values[name] = value;
         }
@@ -212,13 +225,23 @@ export class QueueDurableObject extends DurableObject {
       `SELECT t.* FROM clients c JOIN tickets t ON t.id = c.ticket_id WHERE c.client_id = ?`, clientId,
     ).toArray()[0];
     if (existing && existing.status !== 'expired' && existing.status !== 'cancelled') {
+      if (existing.status === 'waiting' && now - existing.updated_at >= ACTIVITY_HEARTBEAT_INTERVAL_MS) {
+        this.ctx.storage.sql.exec('UPDATE tickets SET updated_at = ? WHERE id = ?', now, existing.id);
+      }
       await this.scheduleNext(now);
       return this.publicTicket(existing);
     }
     const accepting = this.ctx.storage.sql.exec(
       `SELECT value FROM config WHERE name = 'accepting'`,
     ).one().value;
-    if (!accepting) return null;
+    if (!accepting) return { joinError: 'closed' };
+    const waiting = this.ctx.storage.sql.exec(
+      `SELECT COUNT(*) AS count FROM tickets WHERE status = 'waiting'`,
+    ).one().count;
+    const maxWaitingTickets = this.ctx.storage.sql.exec(
+      `SELECT value FROM config WHERE name = 'maxWaitingTickets'`,
+    ).one().value;
+    if (waiting >= maxWaitingTickets) return { joinError: 'full' };
 
     const id = crypto.randomUUID();
     this.ctx.storage.sql.exec(
@@ -237,7 +260,12 @@ export class QueueDurableObject extends DurableObject {
 
   async getTicket(id, now) {
     this.expirePermits(now);
-    const row = this.ctx.storage.sql.exec('SELECT * FROM tickets WHERE id = ?', id).toArray()[0];
+    let row = this.ctx.storage.sql.exec('SELECT * FROM tickets WHERE id = ?', id).toArray()[0];
+    if (row?.status === 'waiting' && now - row.updated_at >= ACTIVITY_HEARTBEAT_INTERVAL_MS) {
+      this.ctx.storage.sql.exec('UPDATE tickets SET updated_at = ? WHERE id = ?', now, id);
+      await this.scheduleNext(now);
+      row = this.ctx.storage.sql.exec('SELECT * FROM tickets WHERE id = ?', id).one();
+    }
     return row ? this.publicTicket(row) : null;
   }
 
@@ -322,6 +350,20 @@ export class QueueDurableObject extends DurableObject {
       );
       this.increment('expired', 1);
     }
+    const waitingTimeoutSeconds = sql.exec(
+      `SELECT value FROM config WHERE name = 'waitingTimeoutSeconds'`,
+    ).one().value;
+    const inactiveCutoff = now - waitingTimeoutSeconds * 1000;
+    const inactiveCount = sql.exec(
+      `SELECT COUNT(*) AS count FROM tickets WHERE status = 'waiting' AND updated_at <= ?`, inactiveCutoff,
+    ).one().count;
+    if (inactiveCount > 0) {
+      sql.exec(
+        `UPDATE tickets SET status = 'expired', updated_at = ? WHERE status = 'waiting' AND updated_at <= ?`,
+        now, inactiveCutoff,
+      );
+      this.increment('expired', inactiveCount);
+    }
   }
 
   async pruneTerminalTickets(now) {
@@ -399,6 +441,14 @@ export class QueueDurableObject extends DurableObject {
       ).one().next;
     } else if (admitted > 0) {
       dueAt = sql.exec(`SELECT MIN(permit_expires_at) AS next FROM tickets WHERE status = 'admitted'`).one().next;
+    }
+    if (waiting > 0) {
+      const lastActivity = sql.exec(
+        `SELECT MIN(updated_at) AS oldest FROM tickets WHERE status = 'waiting'`,
+      ).one().oldest;
+      const expiration = lastActivity + config.waitingTimeoutSeconds * 1000;
+      const expirationCheck = expiration <= now ? now + 1000 : expiration;
+      dueAt = dueAt === null ? expirationCheck : Math.min(dueAt, expirationCheck);
     }
     if (dueAt === null) return;
     const currentAlarm = await this.ctx.storage.getAlarm();
@@ -482,6 +532,11 @@ function positiveInt(value, fallback) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function boundedInt(value, fallback, maximum, minimum = 1) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : fallback;
+}
+
 function booleanValue(value, fallback) {
   if (value === undefined) return fallback;
   if (value === true || value === 'true' || value === '1') return true;
@@ -500,7 +555,7 @@ function eventIsAllowed(eventId, env) {
 
 function hasValidAdminToken(request, expectedToken) {
   if (!expectedToken?.trim()) return true;
-  const suppliedToken = request.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1];
+  const suppliedToken = request.headers.get('authorization')?.match(/^Bearer (.+)$/i)?.[1];
   if (!suppliedToken) return false;
   const encoder = new TextEncoder();
   const expected = encoder.encode(expectedToken.trim());

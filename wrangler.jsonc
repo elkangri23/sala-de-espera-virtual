@@ -26,6 +26,8 @@
     "EVENT_ID": "sala-espera-demo-v1",
     "ACCEPTING": "true",
     "CAPACITY": "10",
+    "MAX_WAITING_TICKETS": "10000",
+    "WAITING_TIMEOUT_SECONDS": "900",
     "ADMISSIONS_PER_SECOND": "2",
     "PERMIT_TTL_SECONDS": "30",
     "TERMINAL_RETENTION_DAYS": "7"

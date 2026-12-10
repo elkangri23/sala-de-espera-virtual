@@ -31,6 +31,7 @@ const report = {
     concurrency: options.concurrency,
     statusPollsPerUser: options.polls,
     pauseBetweenPollsMs: options.pauseMs,
+    allowFull: options.allowFull,
     repetitions: options.repeats,
     eventPrefix,
     order: 'alternado; cada repetición usa un evento aislado',
@@ -40,8 +41,10 @@ const report = {
     averageLatencyMs: difference(traditional.requests.latencyMs.average, edge.requests.latencyMs.average),
     p95LatencyMs: difference(traditional.requests.latencyMs.p95, edge.requests.latencyMs.p95),
     failedRequests: { traditional: traditional.requests.failed, edge: edge.requests.failed },
+    queueLimitRejections: { traditional: traditional.requests.rejectedAtQueueLimit, edge: edge.requests.rejectedAtQueueLimit },
       idempotencyPassed: { traditional: traditional.checks.idempotencyPassed, edge: edge.checks.idempotencyPassed },
       capacityInvariantPassed: { traditional: traditional.checks.capacityInvariantPassed, edge: edge.checks.capacityInvariantPassed },
+      waitingLimitInvariantPassed: { traditional: traditional.checks.waitingLimitInvariantPassed, edge: edge.checks.waitingLimitInvariantPassed },
       observedAdmissionRateSampled: { traditional: traditional.checks.observedAdmissionRateSampled, edge: edge.checks.observedAdmissionRateSampled },
       observedAdmissionRatePassed: { traditional: traditional.checks.observedAdmissionRatePassed, edge: edge.checks.observedAdmissionRatePassed },
       queueOrderPassed: { traditional: traditional.checks.queueOrderPassed, edge: edge.checks.queueOrderPassed },
@@ -74,6 +77,7 @@ async function runLoad(url, eventId) {
     '--concurrency', String(options.concurrency),
     '--polls', String(options.polls),
     '--pause-ms', String(options.pauseMs),
+    ...(options.allowFull ? ['--allow-full'] : []),
   ];
   const result = await new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -109,12 +113,14 @@ function aggregateLoads(reports) {
     }];
   }));
   const everyCheck = (name) => reports.every((report) => report.checks[name]);
+  const rateCheckReports = reports.filter((report) => report.checks.admissionRateCheckApplicable);
   return {
     scenario: { repetitions: reports.length, eventIds: reports.map((report) => report.scenario.eventId) },
     requests: {
       total: sum(reports.map((report) => report.requests.total)),
       successful: sum(reports.map((report) => report.requests.successful)),
       failed: sum(reports.map((report) => report.requests.failed)),
+      rejectedAtQueueLimit: sum(reports.map((report) => report.requests.rejectedAtQueueLimit)),
       requestsPerSecond: median(reports.map((report) => report.requests.requestsPerSecond)),
       latencyMs: {
         average: median(reports.map((report) => report.requests.latencyMs.average)),
@@ -129,8 +135,11 @@ function aggregateLoads(reports) {
       idempotentRetriesPassed: sum(reports.map((report) => report.checks.idempotentRetriesPassed)),
       idempotencyPassed: everyCheck('idempotencyPassed'),
       capacityInvariantPassed: everyCheck('capacityInvariantPassed'),
-      observedAdmissionRateSampled: everyCheck('observedAdmissionRateSampled'),
-      observedAdmissionRatePassed: everyCheck('observedAdmissionRatePassed'),
+      waitingLimitInvariantPassed: everyCheck('waitingLimitInvariantPassed'),
+      admissionRateCheckApplicable: rateCheckReports.length > 0,
+      observedAdmissionRateSampled: rateCheckReports.length > 0 && rateCheckReports.every((report) => report.checks.observedAdmissionRateSampled),
+      observedAdmissionRatePassed: reports.every((report) =>
+        !report.checks.admissionRateCheckApplicable || report.checks.observedAdmissionRatePassed),
       queueOrderPassed: everyCheck('queueOrderPassed'),
       visitorsObservedAsAdmitted: sum(reports.map((report) => report.checks.visitorsObservedAsAdmitted)),
     },
@@ -140,7 +149,7 @@ function aggregateLoads(reports) {
 }
 
 function parseArgs(args) {
-  const config = { traditionalUrl: null, edgeUrl: null, eventId: null, users: 50, concurrency: 10, polls: 3, pauseMs: 1000, repeats: 3, output: null };
+  const config = { traditionalUrl: null, edgeUrl: null, eventId: null, users: 50, concurrency: 10, polls: 3, pauseMs: 1000, repeats: 3, output: null, allowFull: false };
   const mapping = {
     '--traditional': 'traditionalUrl',
     '--edge': 'edgeUrl',
@@ -153,8 +162,12 @@ function parseArgs(args) {
     '--out': 'output',
   };
   for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === '--allow-full') {
+      config.allowFull = true;
+      continue;
+    }
     if (args[index] === '--help' || args[index] === '-h') {
-      console.log('Uso: npm run compare -- --traditional URL --edge URL [--event PREFIJO] [--repeats N] [--users N] [--concurrency N] [--polls N] [--pause-ms N] [--out archivo.json]');
+      console.log('Uso: npm run compare -- --traditional URL --edge URL [--event PREFIJO] [--repeats N] [--users N] [--concurrency N] [--polls N] [--pause-ms N] [--allow-full] [--out archivo.json]');
       process.exit(0);
     }
     const key = mapping[args[index]];
@@ -198,13 +211,18 @@ function difference(traditionalValue, edgeValue) {
 
 function checksPassed(report) {
   return report.checks.idempotencyPassed && report.checks.capacityInvariantPassed &&
-    report.checks.observedAdmissionRateSampled && report.checks.observedAdmissionRatePassed &&
+    report.checks.waitingLimitInvariantPassed &&
+    (!report.checks.admissionRateCheckApplicable ||
+      (report.checks.observedAdmissionRateSampled && report.checks.observedAdmissionRatePassed)) &&
     report.checks.queueOrderPassed;
 }
 
 function renderMarkdown(report) {
   const row = (label, metric) => `| ${label} | ${metric.traditional} | ${metric.edge} | ${metric.changePercent === null ? '—' : `${metric.changePercent}%`} |`;
   const check = (value) => value ? 'Correcto' : 'Revisar';
+  const rateCheck = (checks) => checks.admissionRateCheckApplicable
+    ? check(checks.observedAdmissionRatePassed && checks.observedAdmissionRateSampled)
+    : 'No aplica';
   const runRows = report.runs.map((run) => {
     const first = run.order[0] === 'traditional' ? 'Node + Redis' : 'Worker + DO';
     return `| ${run.repetition} | ${run.eventId} | ${first} | ${run.traditional.requests.requestsPerSecond} | ${run.edge.requests.requestsPerSecond} | ${run.traditional.requests.latencyMs.p95} | ${run.edge.requests.latencyMs.p95} | ${run.traditional.requests.failed + run.edge.requests.failed} |`;
@@ -219,6 +237,7 @@ function renderMarkdown(report) {
     `${row('Latencia media (ms)', report.comparison.averageLatencyMs)}\n` +
     `${row('Latencia p95 (ms)', report.comparison.p95LatencyMs)}\n` +
     `| Solicitudes fallidas | ${report.comparison.failedRequests.traditional} | ${report.comparison.failedRequests.edge} | — |\n` +
+    `| Rechazos esperados por límite | ${report.comparison.queueLimitRejections.traditional} | ${report.comparison.queueLimitRejections.edge} | — |\n` +
     `| Visitantes admitidos observados (total) | ${report.traditional.checks.visitorsObservedAsAdmitted} | ${report.edge.checks.visitorsObservedAsAdmitted} | — |\n\n` +
     `## Repeticiones\n\n` +
     `| # | Actividad | Quién empezó | Node + Redis req/s | Worker + DO req/s | Node p95 (ms) | Edge p95 (ms) | Fallos |\n|---:|---|---|---:|---:|---:|---:|---:|\n` +
@@ -227,7 +246,8 @@ function renderMarkdown(report) {
     `| Invariante | Tradicional | Edge |\n|---|---|---|\n` +
     `| Reintento idempotente | ${check(report.traditional.checks.idempotencyPassed)} | ${check(report.edge.checks.idempotencyPassed)} |\n` +
     `| Aforo | ${check(report.traditional.checks.capacityInvariantPassed)} | ${check(report.edge.checks.capacityInvariantPassed)} |\n` +
-    `| Ritmo de admisión observado | ${check(report.traditional.checks.observedAdmissionRatePassed)} | ${check(report.edge.checks.observedAdmissionRatePassed)} |\n` +
+    `| Límite de espera | ${check(report.traditional.checks.waitingLimitInvariantPassed)} | ${check(report.edge.checks.waitingLimitInvariantPassed)} |\n` +
+    `| Ritmo de admisión observado | ${rateCheck(report.traditional.checks)} | ${rateCheck(report.edge.checks)} |\n` +
     `| Orden de la fila | ${check(report.traditional.checks.queueOrderPassed)} | ${check(report.edge.checks.queueOrderPassed)} |\n\n` +
     `Usa colas vacías o actividades aisladas para comparar admisiones. Los contadores de estado pueden incluir visitantes de ejecuciones anteriores. El ritmo se comprueba con los turnos observados durante los sondeos; una muestra sin admisiones no cuenta como válida.\n`;
 }

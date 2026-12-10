@@ -23,6 +23,8 @@ const defaultConfig = {
   capacity: positiveInt(process.env.CAPACITY, 10),
   admissionsPerSecond: positiveInt(process.env.ADMISSIONS_PER_SECOND, 2),
   permitTtlSeconds: positiveInt(process.env.PERMIT_TTL_SECONDS, 30),
+  maxWaitingTickets: boundedInt(process.env.MAX_WAITING_TICKETS, 10_000, 1_000_000),
+  waitingTimeoutSeconds: boundedInt(process.env.WAITING_TIMEOUT_SECONDS, 900, 86_400, 60),
   paused: false,
   accepting: booleanValue(process.env.ACCEPTING, true),
 };
@@ -30,6 +32,11 @@ const defaultConfig = {
 function positiveInt(value, fallback) {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function boundedInt(value, fallback, maximum, minimum = 1) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : fallback;
 }
 
 function booleanValue(value, fallback) {
@@ -42,7 +49,7 @@ function booleanValue(value, fallback) {
 function hasValidAdminToken(request) {
   if (!adminToken) return true;
   const authorization = request.headers.authorization;
-  const supplied = typeof authorization === 'string' ? authorization.match(/^Bearer (.+)$/)?.[1] : null;
+  const supplied = typeof authorization === 'string' ? authorization.match(/^Bearer (.+)$/i)?.[1] : null;
   if (!supplied) return false;
   const expectedBytes = Buffer.from(adminToken);
   const suppliedBytes = Buffer.from(supplied);
@@ -209,7 +216,8 @@ async function start() {
           sendJson(400, { error: 'clientId debe tener entre 8 y 100 caracteres.' });
         } else {
           const ticket = await store.join(clientId, Date.now(), randomUUID());
-          if (!ticket) sendJson(409, { error: 'Esta actividad no acepta turnos nuevos en este momento.' });
+          if (ticket?.joinError === 'closed') sendJson(409, { error: 'Esta actividad no acepta turnos nuevos en este momento.' });
+          else if (ticket?.joinError === 'full') sendJson(429, { error: 'La cola ha alcanzado el máximo de turnos en espera.' });
           else sendJson(200, ticket);
         }
       } else if (request.method === 'GET' && pathname.startsWith('/api/tickets/')) {
@@ -238,11 +246,13 @@ async function start() {
         }
         const body = await readJson(request);
         const values = {};
-        for (const key of ['capacity', 'admissionsPerSecond', 'permitTtlSeconds']) {
+        for (const key of ['capacity', 'admissionsPerSecond', 'permitTtlSeconds', 'maxWaitingTickets', 'waitingTimeoutSeconds']) {
           if (body[key] !== undefined) {
             const value = Number(body[key]);
-            if (!Number.isInteger(value) || value < 1 || value > 10_000) {
-              sendJson(400, { error: `${key} debe ser un entero entre 1 y 10000.` });
+            const minimum = key === 'waitingTimeoutSeconds' ? 60 : 1;
+            const maximum = key === 'maxWaitingTickets' ? 1_000_000 : key === 'waitingTimeoutSeconds' ? 86_400 : 10_000;
+            if (!Number.isInteger(value) || value < minimum || value > maximum) {
+              sendJson(400, { error: `${key} debe ser un entero entre ${minimum} y ${maximum}.` });
               return;
             }
             values[key] = value;

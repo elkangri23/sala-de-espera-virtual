@@ -33,7 +33,7 @@
           <p id="activity-share-feedback" role="status" aria-live="polite" aria-atomic="true" hidden></p>
         </div>
         <h1 id="page-title">Un momento.<br /><span>Tu turno llegará.</span></h1>
-        <p class="intro-copy">Estamos dejando pasar a las personas poco a poco para que todo funcione bien. Conserva esta página abierta.</p>
+        <p class="intro-copy">Estamos dejando pasar a las personas poco a poco para que todo funcione bien. Mantén esta pestaña abierta y visible.</p>
       </section>
 
       <section class="queue-card">
@@ -53,12 +53,14 @@
           <button id="leave-button" class="button button-cancel" hidden>Salir de la fila</button>
         </div>
         <button id="join-button" class="button button-primary">Obtener mi turno <span aria-hidden="true">→</span></button>
-        <p class="privacy-note">Tu turno se conserva si recargas esta página.</p>
+        <p id="privacy-note" class="privacy-note">Tu turno se conserva si recargas esta página.</p>
+        <p id="waiting-timeout-note" class="privacy-note" hidden></p>
       </section>
 
       <section class="stats" aria-label="Estado de la sala">
         <div class="stat"><span class="stat-value" id="waiting-count">—</span><span class="stat-label">ESPERANDO</span></div>
         <div class="stat"><span class="stat-value" id="admitted-count">—</span><span class="stat-label">ADMITIDOS</span></div>
+        <div class="stat"><span class="stat-value" id="expired-count">—</span><span class="stat-label">CADUCADOS</span></div>
         <div class="stat"><span class="stat-value" id="cancelled-count">—</span><span class="stat-label">SALIERON</span></div>
         <div class="stat"><span class="stat-value" id="places-count">—</span><span class="stat-label">PLAZAS OCUPADAS</span></div>
         <div class="stat"><span class="stat-value" id="errors-count">—</span><span class="stat-label">ERRORES</span></div>
@@ -90,6 +92,8 @@
         <summary>Configuración de la simulación</summary>
         <form id="settings-form" class="settings-form">
           <label>Aforo <input type="number" name="capacity" min="1" max="10000" required /></label>
+          <label>Máximo de turnos en espera <input type="number" name="maxWaitingTickets" min="1" max="1000000" required /></label>
+          <label>Caducidad por inactividad (segundos) <input type="number" name="waitingTimeoutSeconds" min="60" max="86400" required /></label>
           <label>Admisiones por segundo <input type="number" name="admissionsPerSecond" min="1" max="10000" required /></label>
           <label>Vigencia del permiso (segundos) <input type="number" name="permitTtlSeconds" min="1" max="10000" required /></label>
           <label class="toggle-setting"><input type="checkbox" name="accepting" checked /> Aceptar nuevos turnos</label>

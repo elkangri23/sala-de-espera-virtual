@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sala-de-espera-edge",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-10",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "QUEUE",
+        "class_name": "QueueDurableObject"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["QueueDurableObject"]
+    }
+  ],
+  "vars": {
+    "EVENT_ID": "sala-espera-demo-v1",
+    "CAPACITY": "10",
+    "ADMISSIONS_PER_SECOND": "2",
+    "PERMIT_TTL_SECONDS": "30"
+  }
+}

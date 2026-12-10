@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#102b36" />
+    <title>Sala de espera virtual</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="Sala de espera virtual, inicio">
+          <span class="brand-mark" aria-hidden="true">↗</span>
+          <span>turno<span class="brand-light">.demo</span></span>
+        </a>
+        <span class="live"><span class="live-dot"></span> SISTEMA ACTIVO</span>
+      </header>
+
+      <section class="intro" aria-labelledby="page-title">
+        <p class="eyebrow">ACCESO A LA ACTIVIDAD</p>
+        <h1 id="page-title">Un momento.<br /><span>Tu turno llegará.</span></h1>
+        <p class="intro-copy">Estamos dejando pasar a las personas poco a poco para que todo funcione bien. Conserva esta página abierta.</p>
+      </section>
+
+      <section class="queue-card" aria-live="polite">
+        <div class="card-head"><span class="card-label">TU ESTADO</span><span id="status-pill" class="status-pill">SIN TURNO</span></div>
+        <div id="empty-state" class="empty-state">
+          <div class="ticket-icon" aria-hidden="true">01</div>
+          <div><h2>¿Listo para entrar?</h2><p>Únete a la fila y te avisaremos cuando haya sitio.</p></div>
+        </div>
+        <div id="ticket-state" class="ticket-state" hidden>
+          <p class="position-caption">TU POSICIÓN EN LA FILA</p>
+          <div id="position" class="position">—</div>
+          <p id="status-message" class="status-message">Buscando tu turno…</p>
+          <div id="progress-track" class="progress-track"><span id="progress-bar"></span></div>
+          <button id="enter-button" class="button button-primary" hidden>Entrar en la actividad <span aria-hidden="true">→</span></button>
+        </div>
+        <button id="join-button" class="button button-primary">Obtener mi turno <span aria-hidden="true">→</span></button>
+        <p class="privacy-note">Tu turno se conserva si recargas esta página.</p>
+      </section>
+
+      <section class="stats" aria-label="Estado de la sala">
+        <div class="stat"><span class="stat-value" id="waiting-count">—</span><span class="stat-label">ESPERANDO</span></div>
+        <div class="stat"><span class="stat-value" id="admitted-count">—</span><span class="stat-label">ADMITIDOS</span></div>
+        <div class="stat"><span class="stat-value" id="places-count">—</span><span class="stat-label">PLAZAS OCUPADAS</span></div>
+        <div class="stat"><span class="stat-value" id="errors-count">—</span><span class="stat-label">ERRORES</span></div>
+        <div class="stat"><span class="stat-value" id="latency-value">—</span><span class="stat-label">LATENCIA MEDIA</span></div>
+      </section>
+
+      <details class="settings">
+        <summary>Configuración de la simulación</summary>
+        <form id="settings-form" class="settings-form">
+          <label>Aforo <input type="number" name="capacity" min="1" max="10000" required /></label>
+          <label>Admisiones por segundo <input type="number" name="admissionsPerSecond" min="1" max="10000" required /></label>
+          <label>Vigencia del permiso (segundos) <input type="number" name="permitTtlSeconds" min="1" max="10000" required /></label>
+          <button class="button button-secondary" type="submit">Guardar límites</button>
+        </form>
+      </details>
+
+      <footer><span>DEMO DE COLAS Y CONTROL DE AFORO</span><span id="storage-mode">ARQUITECTURA: —</span></footer>
+    </main>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

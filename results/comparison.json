@@ -1,0 +1,448 @@
+{
+  "generatedAt": "2026-12-10T13:38:58.248Z",
+  "scenario": {
+    "virtualUsers": 50,
+    "concurrency": 10,
+    "statusPollsPerUser": 4,
+    "pauseBetweenPollsMs": 1000,
+    "order": [
+      "traditional",
+      "edge"
+    ]
+  },
+  "comparison": {
+    "requestsPerSecond": {
+      "traditional": 86.3,
+      "edge": 55.75,
+      "changePercent": -35.4
+    },
+    "averageLatencyMs": {
+      "traditional": 12,
+      "edge": 74,
+      "changePercent": 516.7
+    },
+    "p95LatencyMs": {
+      "traditional": 28,
+      "edge": 98,
+      "changePercent": 250
+    },
+    "failedRequests": {
+      "traditional": 0,
+      "edge": 0
+    },
+    "idempotencyPassed": {
+      "traditional": true,
+      "edge": true
+    },
+    "capacityInvariantPassed": {
+      "traditional": true,
+      "edge": true
+    },
+    "observedAdmissionRateSampled": {
+      "traditional": true,
+      "edge": true
+    },
+    "observedAdmissionRatePassed": {
+      "traditional": true,
+      "edge": true
+    },
+    "queueOrderPassed": {
+      "traditional": true,
+      "edge": true
+    }
+  },
+  "traditional": {
+    "scenario": {
+      "url": "http://127.0.0.1:3000",
+      "virtualUsers": 50,
+      "concurrency": 10,
+      "statusPollsPerUser": 4,
+      "pauseBetweenPollsMs": 1000,
+      "startedAt": "2026-12-10T13:38:49.171Z",
+      "durationSeconds": 3.5
+    },
+    "requests": {
+      "total": 302,
+      "successful": 302,
+      "failed": 0,
+      "requestsPerSecond": 86.3,
+      "latencyMs": {
+        "average": 12,
+        "p50": 9,
+        "p95": 28,
+        "max": 84
+      },
+      "byOperation": {
+        "GET /api/state": {
+          "total": 2,
+          "successful": 2,
+          "averageLatencyMs": 44,
+          "p95LatencyMs": 84
+        },
+        "POST /api/join": {
+          "total": 100,
+          "successful": 100,
+          "averageLatencyMs": 20,
+          "p95LatencyMs": 46
+        },
+        "GET /api/tickets/:id": {
+          "total": 200,
+          "successful": 200,
+          "averageLatencyMs": 8,
+          "p95LatencyMs": 13
+        }
+      }
+    },
+    "checks": {
+      "joinsCreated": 50,
+      "idempotentRetriesPassed": 50,
+      "idempotencyPassed": true,
+      "capacityInvariantPassed": true,
+      "observedAdmissionRateSampled": true,
+      "observedAdmissionRatePassed": true,
+      "queueOrderPassed": true,
+      "visitorsObservedAsAdmitted": 6
+    },
+    "server": {
+      "before": {
+        "storage": "redis",
+        "config": {
+          "capacity": 10,
+          "admissionsPerSecond": 2,
+          "permitTtlSeconds": 30
+        },
+        "metrics": {
+          "waiting": 0,
+          "admitted": 0,
+          "entered": 0,
+          "expired": 0,
+          "total": 0,
+          "occupied": 0,
+          "requests": 3,
+          "errors": 0,
+          "averageLatencyMs": 13
+        },
+        "queue": []
+      },
+      "after": {
+        "storage": "redis",
+        "config": {
+          "capacity": 10,
+          "admissionsPerSecond": 2,
+          "permitTtlSeconds": 30
+        },
+        "metrics": {
+          "waiting": 44,
+          "admitted": 6,
+          "entered": 0,
+          "expired": 0,
+          "total": 50,
+          "occupied": 6,
+          "requests": 304,
+          "errors": 0,
+          "averageLatencyMs": 7
+        },
+        "queue": [
+          {
+            "id": "a9f1c3a7-9c1d-4fd3-b1d5-72e3d0d17205",
+            "position": 1,
+            "joinedAt": 1796909929293
+          },
+          {
+            "id": "df4108e0-02b4-4ae0-b6c1-79b354d3fa0c",
+            "position": 2,
+            "joinedAt": 1796909929294
+          },
+          {
+            "id": "387b3e5f-3764-49f8-bfd0-69bfce749250",
+            "position": 3,
+            "joinedAt": 1796909929295
+          },
+          {
+            "id": "4d9cc411-f5d0-4c40-9204-5df19eb2490d",
+            "position": 4,
+            "joinedAt": 1796909929296
+          },
+          {
+            "id": "00465f81-b7e3-4500-9224-36be2590cfc2",
+            "position": 5,
+            "joinedAt": 1796909929305
+          },
+          {
+            "id": "9d695d1c-76a6-4a9a-843f-030b675cb187",
+            "position": 6,
+            "joinedAt": 1796909929319
+          },
+          {
+            "id": "4acacfa2-fb3d-4e6e-b953-49bde40462dd",
+            "position": 7,
+            "joinedAt": 1796909929326
+          },
+          {
+            "id": "62ab45cb-be77-4f36-9e2e-3aee9faa02d5",
+            "position": 8,
+            "joinedAt": 1796909929328
+          },
+          {
+            "id": "b799f28a-7b1b-4d05-b9cf-f1e899359720",
+            "position": 9,
+            "joinedAt": 1796909929329
+          },
+          {
+            "id": "e53a9d2a-1c38-4235-9eac-6d702f19359f",
+            "position": 10,
+            "joinedAt": 1796909929329
+          },
+          {
+            "id": "2e12aa21-0cd3-48cc-905d-e5af2be1ca62",
+            "position": 11,
+            "joinedAt": 1796909929330
+          },
+          {
+            "id": "5524c719-61a2-488b-83fa-c62c2b7042ad",
+            "position": 12,
+            "joinedAt": 1796909929330
+          },
+          {
+            "id": "0d259722-33af-4d7f-9a84-2d31367b66df",
+            "position": 13,
+            "joinedAt": 1796909929330
+          },
+          {
+            "id": "560a16cd-2fd8-4ce3-9825-7fd23e8288bc",
+            "position": 14,
+            "joinedAt": 1796909929331
+          },
+          {
+            "id": "b2864f58-a3f8-48a9-ac45-7be279056bce",
+            "position": 15,
+            "joinedAt": 1796909929331
+          },
+          {
+            "id": "456a56c7-48fa-48da-9fbe-d6212359733e",
+            "position": 16,
+            "joinedAt": 1796909929334
+          },
+          {
+            "id": "81ef8a2c-5036-4801-83b3-1aaf5acc4fca",
+            "position": 17,
+            "joinedAt": 1796909929338
+          },
+          {
+            "id": "803147ad-0d41-4302-adc6-031f62137846",
+            "position": 18,
+            "joinedAt": 1796909929343
+          },
+          {
+            "id": "5a753257-8cf7-4963-a834-f8a54bd1c0a1",
+            "position": 19,
+            "joinedAt": 1796909929347
+          },
+          {
+            "id": "5e19f21e-3e29-406c-98e4-3efa0b839deb",
+            "position": 20,
+            "joinedAt": 1796909929353
+          }
+        ]
+      }
+    },
+    "failures": []
+  },
+  "edge": {
+    "scenario": {
+      "url": "http://127.0.0.1:8787",
+      "virtualUsers": 50,
+      "concurrency": 10,
+      "statusPollsPerUser": 4,
+      "pauseBetweenPollsMs": 1000,
+      "startedAt": "2026-12-10T13:38:52.812Z",
+      "durationSeconds": 5.42
+    },
+    "requests": {
+      "total": 302,
+      "successful": 302,
+      "failed": 0,
+      "requestsPerSecond": 55.75,
+      "latencyMs": {
+        "average": 74,
+        "p50": 76,
+        "p95": 98,
+        "max": 137
+      },
+      "byOperation": {
+        "GET /api/state": {
+          "total": 2,
+          "successful": 2,
+          "averageLatencyMs": 49,
+          "p95LatencyMs": 84
+        },
+        "POST /api/join": {
+          "total": 100,
+          "successful": 100,
+          "averageLatencyMs": 85,
+          "p95LatencyMs": 134
+        },
+        "GET /api/tickets/:id": {
+          "total": 200,
+          "successful": 200,
+          "averageLatencyMs": 69,
+          "p95LatencyMs": 89
+        }
+      }
+    },
+    "checks": {
+      "joinsCreated": 50,
+      "idempotentRetriesPassed": 50,
+      "idempotencyPassed": true,
+      "capacityInvariantPassed": true,
+      "observedAdmissionRateSampled": true,
+      "observedAdmissionRatePassed": true,
+      "queueOrderPassed": true,
+      "visitorsObservedAsAdmitted": 8
+    },
+    "server": {
+      "before": {
+        "storage": "cloudflare-durable-objects",
+        "config": {
+          "capacity": 10,
+          "admissionsPerSecond": 2,
+          "permitTtlSeconds": 30
+        },
+        "metrics": {
+          "waiting": 0,
+          "admitted": 0,
+          "entered": 0,
+          "expired": 0,
+          "total": 0,
+          "occupied": 0,
+          "requests": 2,
+          "errors": 0,
+          "averageLatencyMs": 2
+        },
+        "queue": []
+      },
+      "after": {
+        "storage": "cloudflare-durable-objects",
+        "config": {
+          "capacity": 10,
+          "admissionsPerSecond": 2,
+          "permitTtlSeconds": 30
+        },
+        "metrics": {
+          "waiting": 40,
+          "admitted": 10,
+          "entered": 0,
+          "expired": 0,
+          "total": 50,
+          "occupied": 10,
+          "requests": 303,
+          "errors": 0,
+          "averageLatencyMs": 2
+        },
+        "queue": [
+          {
+            "id": "83d76e0a-659d-4f9f-9f99-185e48cbdb93",
+            "position": 1,
+            "joinedAt": 1796909933020
+          },
+          {
+            "id": "90557d54-634c-4570-9cfb-7d625cca9fd0",
+            "position": 2,
+            "joinedAt": 1796909933035
+          },
+          {
+            "id": "42015060-0f9b-4ec1-a3fd-91df0b1244a6",
+            "position": 3,
+            "joinedAt": 1796909933051
+          },
+          {
+            "id": "0fc926f3-6648-4317-b090-6b05d08bd2a4",
+            "position": 4,
+            "joinedAt": 1796909933053
+          },
+          {
+            "id": "ff834da3-20f5-4553-b32f-946b7adc3328",
+            "position": 5,
+            "joinedAt": 1796909933085
+          },
+          {
+            "id": "88e6f9e6-fc91-41e4-bbf0-ad18766d8d47",
+            "position": 6,
+            "joinedAt": 1796909933087
+          },
+          {
+            "id": "1d0cb55d-4a84-4aeb-b854-8b12717b9089",
+            "position": 7,
+            "joinedAt": 1796909933089
+          },
+          {
+            "id": "876fe310-da85-4f1f-bc44-4f68cc2b334a",
+            "position": 8,
+            "joinedAt": 1796909933091
+          },
+          {
+            "id": "09b20552-14bb-4726-b73a-62581feed619",
+            "position": 9,
+            "joinedAt": 1796909933093
+          },
+          {
+            "id": "75f99cc0-34d7-4999-9e7b-20eb61c04c87",
+            "position": 10,
+            "joinedAt": 1796909933094
+          },
+          {
+            "id": "b9f8e449-665a-4ab5-9dcf-23802ebac799",
+            "position": 11,
+            "joinedAt": 1796909933096
+          },
+          {
+            "id": "59279ac1-0f25-42f7-91db-795366e167de",
+            "position": 12,
+            "joinedAt": 1796909933124
+          },
+          {
+            "id": "741688cf-9228-4570-a6b0-aace4f148648",
+            "position": 13,
+            "joinedAt": 1796909933142
+          },
+          {
+            "id": "7a943e2e-4461-49d4-8833-c5b47c0c4a4d",
+            "position": 14,
+            "joinedAt": 1796909933144
+          },
+          {
+            "id": "133fa765-b8dd-4fa9-96ef-ff66d337afe7",
+            "position": 15,
+            "joinedAt": 1796909933169
+          },
+          {
+            "id": "fc8956c5-5d08-4e53-8360-dcf604e912d3",
+            "position": 16,
+            "joinedAt": 1796909933171
+          },
+          {
+            "id": "f9dd32d0-84f2-4aab-9731-98271841036f",
+            "position": 17,
+            "joinedAt": 1796909933173
+          },
+          {
+            "id": "78ac8bd2-8df1-4b44-afcc-b40ac20ef5ed",
+            "position": 18,
+            "joinedAt": 1796909933175
+          },
+          {
+            "id": "2ed92834-6ca6-4212-ac45-29dff0e76558",
+            "position": 19,
+            "joinedAt": 1796909933178
+          },
+          {
+            "id": "aad37df4-d7a1-439e-9c7d-7d390933adf1",
+            "position": 20,
+            "joinedAt": 1796909933180
+          }
+        ]
+      }
+    },
+    "failures": []
+  }
+}

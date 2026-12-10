@@ -1,0 +1,273 @@
+import { createClient } from 'redis';
+
+const EXPIRE_PERMITS = `
+local now = tonumber(ARGV[1])
+local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
+for _, id in ipairs(expired) do
+  local raw = redis.call('HGET', KEYS[2], id)
+  if raw then
+    local ticket = cjson.decode(raw)
+    if ticket.status == 'admitted' and tonumber(ticket.permitExpiresAt) <= now then
+      ticket.status = 'expired'
+      ticket.updatedAt = now
+      redis.call('HSET', KEYS[2], id, cjson.encode(ticket))
+      redis.call('HINCRBY', KEYS[3], 'admitted', -1)
+      redis.call('HINCRBY', KEYS[3], 'expired', 1)
+    end
+  end
+  redis.call('ZREM', KEYS[1], id)
+end
+return #expired
+`;
+
+const JOIN_TICKET = `
+local existing = redis.call('HGET', KEYS[2], ARGV[1])
+if existing then
+  local raw = redis.call('HGET', KEYS[1], existing)
+  if raw then
+    local ticket = cjson.decode(raw)
+    if ticket.status ~= 'expired' then return raw end
+  end
+end
+local sequence = redis.call('INCR', KEYS[3])
+local ticket = {
+  id = ARGV[2], clientId = ARGV[1], sequence = sequence,
+  status = 'waiting', createdAt = tonumber(ARGV[3]), updatedAt = tonumber(ARGV[3])
+}
+local raw = cjson.encode(ticket)
+redis.call('HSET', KEYS[1], ticket.id, raw)
+redis.call('HSET', KEYS[2], ARGV[1], ticket.id)
+redis.call('ZADD', KEYS[4], sequence, ticket.id)
+redis.call('HINCRBY', KEYS[5], 'waiting', 1)
+redis.call('HINCRBY', KEYS[5], 'total', 1)
+return raw
+`;
+
+const ADMIT_WAITING = `
+local now = tonumber(ARGV[1])
+local expired = redis.call('ZRANGEBYSCORE', KEYS[3], '-inf', now)
+for _, id in ipairs(expired) do
+  local raw = redis.call('HGET', KEYS[1], id)
+  if raw then
+    local ticket = cjson.decode(raw)
+    if ticket.status == 'admitted' and tonumber(ticket.permitExpiresAt) <= now then
+      ticket.status = 'expired'
+      ticket.updatedAt = now
+      redis.call('HSET', KEYS[1], id, cjson.encode(ticket))
+      redis.call('HINCRBY', KEYS[6], 'admitted', -1)
+      redis.call('HINCRBY', KEYS[6], 'expired', 1)
+    end
+  end
+  redis.call('ZREM', KEYS[3], id)
+end
+local capacity = tonumber(redis.call('HGET', KEYS[5], 'capacity') or '10')
+local rate = tonumber(redis.call('HGET', KEYS[5], 'admissionsPerSecond') or '2')
+local ttl = tonumber(redis.call('HGET', KEYS[5], 'permitTtlSeconds') or '30')
+local window = math.floor(now / 1000)
+local savedWindow = tonumber(redis.call('GET', KEYS[7]) or '-1')
+if savedWindow ~= window then
+  redis.call('SET', KEYS[7], window, 'EX', 2)
+  redis.call('SET', KEYS[8], 0, 'EX', 2)
+end
+local admittedThisSecond = tonumber(redis.call('GET', KEYS[8]) or '0')
+local occupied = redis.call('ZCARD', KEYS[3]) + redis.call('ZCARD', KEYS[4])
+local count = math.min(math.max(0, capacity - occupied), math.max(0, rate - admittedThisSecond), redis.call('ZCARD', KEYS[2]))
+if count <= 0 then return 0 end
+local ids = redis.call('ZRANGE', KEYS[2], 0, count - 1)
+for _, id in ipairs(ids) do
+  local raw = redis.call('HGET', KEYS[1], id)
+  if raw then
+    local ticket = cjson.decode(raw)
+    if ticket.status == 'waiting' then
+      local expires = now + ttl * 1000
+      ticket.status = 'admitted'
+      ticket.updatedAt = now
+      ticket.admittedAt = now
+      ticket.permitExpiresAt = expires
+      redis.call('HSET', KEYS[1], id, cjson.encode(ticket))
+      redis.call('ZREM', KEYS[2], id)
+      redis.call('ZADD', KEYS[3], expires, id)
+      redis.call('HINCRBY', KEYS[6], 'waiting', -1)
+      redis.call('HINCRBY', KEYS[6], 'admitted', 1)
+    end
+  end
+end
+redis.call('INCRBY', KEYS[8], #ids)
+return #ids
+`;
+
+const ENTER_TICKET = `
+local now = tonumber(ARGV[2])
+local expired = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', now)
+for _, expiredId in ipairs(expired) do
+  local expiredRaw = redis.call('HGET', KEYS[1], expiredId)
+  if expiredRaw then
+    local expiredTicket = cjson.decode(expiredRaw)
+    if expiredTicket.status == 'admitted' and tonumber(expiredTicket.permitExpiresAt) <= now then
+      expiredTicket.status = 'expired'
+      expiredTicket.updatedAt = now
+      redis.call('HSET', KEYS[1], expiredId, cjson.encode(expiredTicket))
+      redis.call('HINCRBY', KEYS[4], 'admitted', -1)
+      redis.call('HINCRBY', KEYS[4], 'expired', 1)
+    end
+  end
+  redis.call('ZREM', KEYS[2], expiredId)
+end
+local raw = redis.call('HGET', KEYS[1], ARGV[1])
+if not raw then return {'not_found', ''} end
+local ticket = cjson.decode(raw)
+if ticket.status == 'admitted' then
+  ticket.status = 'entered'
+  ticket.updatedAt = now
+  ticket.enteredAt = now
+  raw = cjson.encode(ticket)
+  redis.call('HSET', KEYS[1], ARGV[1], raw)
+  redis.call('ZREM', KEYS[2], ARGV[1])
+  redis.call('ZADD', KEYS[3], now, ARGV[1])
+  redis.call('HINCRBY', KEYS[4], 'admitted', -1)
+  redis.call('HINCRBY', KEYS[4], 'entered', 1)
+end
+return {ticket.status, raw}
+`;
+
+export class RedisStore {
+  constructor({ url, eventId, defaultConfig }) {
+    this.client = createClient({ url });
+    this.client.on('error', (error) => console.error('Redis:', error.message));
+    this.prefix = `sala-espera:${eventId}`;
+    this.keys = {
+      tickets: `${this.prefix}:tickets`,
+      clients: `${this.prefix}:clients`,
+      sequence: `${this.prefix}:sequence`,
+      waiting: `${this.prefix}:waiting`,
+      permits: `${this.prefix}:permits`,
+      entered: `${this.prefix}:entered`,
+      config: `${this.prefix}:config`,
+      metrics: `${this.prefix}:metrics`,
+      rateWindow: `${this.prefix}:rate-window`,
+      rateCount: `${this.prefix}:rate-count`,
+    };
+    this.defaultConfig = defaultConfig;
+  }
+
+  async connect() {
+    await this.client.connect();
+    for (const [key, value] of Object.entries(this.defaultConfig)) {
+      await this.client.hSetNX(this.keys.config, key, String(value));
+    }
+    for (const key of ['waiting', 'admitted', 'entered', 'expired', 'total', 'requests', 'errors', 'latencyTotalMs']) {
+      await this.client.hSetNX(this.keys.metrics, key, '0');
+    }
+  }
+
+  async close() {
+    this.client.destroy();
+  }
+
+  async health() {
+    await this.client.ping();
+    return { status: 'ok', storage: 'redis' };
+  }
+
+  async join(clientId, now, id) {
+    await this.expirePermits(now);
+    const raw = await this.client.eval(JOIN_TICKET, {
+      keys: [this.keys.tickets, this.keys.clients, this.keys.sequence, this.keys.waiting, this.keys.metrics],
+      arguments: [clientId, id, String(now)],
+    });
+    const ticket = JSON.parse(raw);
+    const rank = ticket.status === 'waiting' ? await this.client.zRank(this.keys.waiting, ticket.id) : null;
+    const position = rank === null ? null : rank + 1;
+    return publicTicket(ticket, position);
+  }
+
+  async expirePermits(now) {
+    return this.client.eval(EXPIRE_PERMITS, {
+      keys: [this.keys.permits, this.keys.tickets, this.keys.metrics],
+      arguments: [String(now)],
+    });
+  }
+
+  async getTicket(id, now) {
+    await this.expirePermits(now);
+    const raw = await this.client.hGet(this.keys.tickets, id);
+    if (!raw) return null;
+    const ticket = JSON.parse(raw);
+    const rank = ticket.status === 'waiting' ? await this.client.zRank(this.keys.waiting, id) : null;
+    return publicTicket(ticket, rank === null ? null : rank + 1);
+  }
+
+  async enter(id, now) {
+    const [status, raw] = await this.client.eval(ENTER_TICKET, {
+      keys: [this.keys.tickets, this.keys.permits, this.keys.entered, this.keys.metrics],
+      arguments: [id, String(now)],
+    });
+    if (status === 'not_found') return { status };
+    return { status, ticket: publicTicket(JSON.parse(raw), null) };
+  }
+
+  async updateSettings(values) {
+    if (Object.keys(values).length) await this.client.hSet(this.keys.config, values);
+    return this.getState(Date.now());
+  }
+
+  async processAdmissions(now) {
+    return this.client.eval(ADMIT_WAITING, {
+      keys: [this.keys.tickets, this.keys.waiting, this.keys.permits, this.keys.entered, this.keys.config, this.keys.metrics, this.keys.rateWindow, this.keys.rateCount],
+      arguments: [String(now)],
+    });
+  }
+
+  async getState(now) {
+    await this.expirePermits(now);
+    const [config, waitingCount, admitted, entered, expired, total, requests, errors, latencyTotalMs, queuedIds] = await Promise.all([
+      this.client.hGetAll(this.keys.config),
+      this.client.zCard(this.keys.waiting),
+      this.client.zCard(this.keys.permits),
+      this.client.zCard(this.keys.entered),
+      this.client.hGet(this.keys.metrics, 'expired'),
+      this.client.hGet(this.keys.metrics, 'total'),
+      this.client.hGet(this.keys.metrics, 'requests'),
+      this.client.hGet(this.keys.metrics, 'errors'),
+      this.client.hGet(this.keys.metrics, 'latencyTotalMs'),
+      this.client.zRange(this.keys.waiting, 0, 19),
+    ]);
+    const raws = queuedIds.length ? await this.client.hmGet(this.keys.tickets, queuedIds) : [];
+    return {
+      storage: 'redis',
+      config: Object.fromEntries(Object.entries(config).map(([key, value]) => [key, Number(value)])),
+      metrics: {
+        waiting: waitingCount,
+        admitted,
+        entered,
+        expired: Number(expired ?? 0),
+        total: Number(total ?? 0),
+        occupied: admitted + entered,
+        requests: Number(requests ?? 0),
+        errors: Number(errors ?? 0),
+        averageLatencyMs: Number(requests) ? Math.round(Number(latencyTotalMs) / Number(requests)) : 0,
+      },
+      queue: raws.flatMap((raw, index) => raw ? [{ id: queuedIds[index], position: index + 1, joinedAt: JSON.parse(raw).createdAt }] : []),
+    };
+  }
+
+  async recordRequest(status, durationMs) {
+    const transaction = this.client.multi()
+      .hIncrBy(this.keys.metrics, 'requests', 1)
+      .hIncrByFloat(this.keys.metrics, 'latencyTotalMs', String(durationMs));
+    if (status >= 400) transaction.hIncrBy(this.keys.metrics, 'errors', 1);
+    await transaction.exec();
+  }
+}
+
+function publicTicket(ticket, position = null) {
+  return {
+    id: ticket.id,
+    status: ticket.status,
+    position,
+    joinedAt: ticket.createdAt,
+    admittedAt: ticket.admittedAt ?? null,
+    enteredAt: ticket.enteredAt ?? null,
+    permitExpiresAt: ticket.permitExpiresAt ?? null,
+  };
+}

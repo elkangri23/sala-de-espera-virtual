@@ -1,0 +1,23 @@
+{
+  "name": "sala-de-espera-virtual",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Demostrador local de una sala de espera virtual",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "load": "node scripts/load.mjs",
+    "compare": "node scripts/compare.mjs",
+    "edge:dev": "wrangler dev --local",
+    "edge:deploy": "wrangler deploy"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "redis": "^6.4.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.173.0"
+  }
+}

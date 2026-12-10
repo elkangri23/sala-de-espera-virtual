@@ -145,8 +145,20 @@ const report = {
   failures: failedSamples.slice(0, 25),
 };
 
+const failedChecks = [
+  ['idempotencyPassed', report.checks.idempotencyPassed],
+  ['capacityInvariantPassed', report.checks.capacityInvariantPassed],
+  ['observedAdmissionRateSampled', report.checks.observedAdmissionRateSampled],
+  ['observedAdmissionRatePassed', report.checks.observedAdmissionRatePassed],
+  ['queueOrderPassed', report.checks.queueOrderPassed],
+].filter(([, passed]) => !passed).map(([name]) => name);
+report.validation = {
+  passed: report.requests.failed === 0 && failedChecks.length === 0,
+  failedChecks,
+};
+
 console.log(JSON.stringify(report, null, 2));
-if (report.requests.failed > 0 || !report.checks.idempotencyPassed) process.exitCode = 1;
+if (!report.validation.passed) process.exitCode = 1;
 
 function parseArgs(args) {
   const config = {

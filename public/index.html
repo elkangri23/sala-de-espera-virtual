@@ -14,12 +14,24 @@
           <span class="brand-mark" aria-hidden="true">↗</span>
           <span>turno<span class="brand-light">.demo</span></span>
         </a>
-        <span class="live"><span class="live-dot"></span><span id="admission-status">ADMISIONES ACTIVAS</span></span>
+        <span class="live"><span class="live-dot"></span><span id="admission-status" role="status" aria-live="polite" aria-atomic="true">ADMISIONES ACTIVAS</span></span>
       </header>
 
       <section class="intro" aria-labelledby="page-title">
         <p class="eyebrow">ACCESO A LA ACTIVIDAD</p>
         <p id="event-indicator" class="event-indicator"></p>
+        <form id="activity-form" class="activity-switch">
+          <label for="activity-id">Cambiar de actividad</label>
+          <div class="activity-fields">
+            <input id="activity-id" type="text" maxlength="64" pattern="[A-Za-z0-9._-]{1,64}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="concierto-b" aria-describedby="activity-hint" />
+            <button class="button activity-button" type="submit">Abrir</button>
+          </div>
+          <p id="activity-hint" class="activity-hint">Deja el campo vacío para volver a la actividad predeterminada.</p>
+        </form>
+        <div class="activity-share">
+          <button id="copy-activity-link" class="activity-copy" type="button">Copiar enlace de esta actividad</button>
+          <p id="activity-share-feedback" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+        </div>
         <h1 id="page-title">Un momento.<br /><span>Tu turno llegará.</span></h1>
         <p class="intro-copy">Estamos dejando pasar a las personas poco a poco para que todo funcione bien. Conserva esta página abierta.</p>
       </section>
@@ -36,7 +48,7 @@
           <div id="position" class="position">—</div>
           <p id="status-message" class="status-message" role="status" aria-live="polite" aria-atomic="true">Buscando tu turno…</p>
           <p id="wait-estimate" class="wait-estimate" hidden></p>
-          <div id="progress-track" class="progress-track"><span id="progress-bar"></span></div>
+          <div id="progress-track" class="progress-track"><progress id="progress-bar" class="progress-bar" max="100" value="0" aria-label="Progreso aproximado de la fila"></progress></div>
           <button id="enter-button" class="button button-primary" hidden>Entrar en la actividad <span aria-hidden="true">→</span></button>
           <button id="leave-button" class="button button-cancel" hidden>Salir de la fila</button>
         </div>
@@ -56,7 +68,7 @@
       <section class="queue-history" aria-labelledby="queue-history-title">
         <div class="history-head">
           <div><p class="eyebrow">ÚLTIMOS DATOS</p><h2 id="queue-history-title">Actividad de la cola</h2></div>
-          <span id="history-count" class="history-count">0 muestras</span>
+          <div class="history-actions"><span id="history-count" class="history-count">0 muestras</span><button id="download-history" class="history-download" type="button" disabled>Descargar CSV</button></div>
         </div>
         <svg id="queue-history-chart" class="history-chart" viewBox="0 0 360 120" role="img" aria-labelledby="queue-history-title" aria-describedby="history-description">
           <desc id="history-description">Aún no hay lecturas de la cola.</desc>
@@ -80,9 +92,12 @@
           <label>Aforo <input type="number" name="capacity" min="1" max="10000" required /></label>
           <label>Admisiones por segundo <input type="number" name="admissionsPerSecond" min="1" max="10000" required /></label>
           <label>Vigencia del permiso (segundos) <input type="number" name="permitTtlSeconds" min="1" max="10000" required /></label>
+          <label class="toggle-setting"><input type="checkbox" name="accepting" checked /> Aceptar nuevos turnos</label>
           <label class="toggle-setting"><input type="checkbox" name="paused" /> Pausar nuevas admisiones</label>
           <label>Token de operador (si está configurado) <input type="password" name="adminToken" autocomplete="current-password" /></label>
           <button class="button button-secondary" type="submit">Guardar límites</button>
+          <button id="reset-activity" class="button settings-reset" type="button">Reiniciar esta actividad</button>
+          <p class="settings-reset-warning">Elimina todos sus turnos y reinicia las métricas. La configuración actual se conserva.</p>
           <p id="settings-feedback" class="settings-feedback" role="status" aria-live="polite" aria-atomic="true" hidden></p>
         </form>
       </details>

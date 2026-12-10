@@ -1,0 +1,460 @@
+openapi: 3.1.0
+info:
+  title: API de Sala de Espera Virtual
+  version: 1.0.0
+  description: >-
+    API compartida por el servicio Node.js y el Worker de Cloudflare. El parámetro
+    `event` selecciona una actividad aislada. `ADMIN_TOKEN` puede proteger las
+    operaciones de configuración y reinicio según el despliegue.
+servers:
+  - url: http://localhost:3000
+    description: API Node.js local
+  - url: http://localhost:8787
+    description: Worker de Cloudflare local
+tags:
+  - name: Sala
+  - name: Turnos
+  - name: Operador
+  - name: Servicio
+paths:
+  /api/metrics:
+    get:
+      tags: [Servicio]
+      summary: Exponer métricas en formato Prometheus
+      description: >-
+        Devuelve métricas agregadas de la actividad seleccionada como texto compatible
+        con Prometheus 0.0.4. Los contadores se reinician al ejecutar `POST /api/reset`.
+      parameters:
+        - $ref: '#/components/parameters/event'
+      responses:
+        '200':
+          description: Muestra de métricas para scraping.
+          content:
+            'text/plain; version=0.0.4; charset=utf-8':
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/ForbiddenActivity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/state:
+    get:
+      tags: [Sala]
+      summary: Consultar el estado de una actividad
+      parameters:
+        - $ref: '#/components/parameters/event'
+      responses:
+        '200':
+          description: Configuración, métricas agregadas y resumen de hasta 20 posiciones de espera.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/State'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/ForbiddenActivity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/join:
+    post:
+      tags: [Turnos]
+      summary: Crear o recuperar el turno de un visitante
+      description: >-
+        La operación es idempotente por `clientId`. Si la cola está cerrada,
+        una identidad sin turno activo recibe HTTP 409; quien ya tiene un turno
+        activo puede recuperarlo aunque la cola esté cerrada.
+      parameters:
+        - $ref: '#/components/parameters/event'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clientId]
+              properties:
+                clientId:
+                  type: string
+                  minLength: 8
+                  maxLength: 100
+                  description: Identificador estable generado por el cliente.
+      responses:
+        '200':
+          description: Turno creado o recuperado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ticket'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/ForbiddenActivity'
+        '409':
+          description: La actividad no acepta turnos nuevos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/tickets/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: ID devuelto al crear el turno.
+        schema:
+          type: string
+      - $ref: '#/components/parameters/event'
+    get:
+      tags: [Turnos]
+      summary: Consultar un turno
+      responses:
+        '200':
+          description: Estado actual del turno.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ticket'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/ForbiddenActivity'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      tags: [Turnos]
+      summary: Cancelar un turno que sigue esperando
+      description: La operación es idempotente. Los turnos admitidos o consumidos no se cancelan.
+      responses:
+        '200':
+          description: Turno cancelado o ya cancelado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ticket'
+        '403':
+          $ref: '#/components/responses/ForbiddenActivity'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: El turno ya fue admitido o consumido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketConflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/tickets/{id}/enter:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: ID devuelto al crear el turno.
+        schema:
+          type: string
+      - $ref: '#/components/parameters/event'
+    post:
+      tags: [Turnos]
+      summary: Consumir el permiso de admisión
+      responses:
+        '200':
+          description: Turno admitido o ya consumido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ticket'
+        '403':
+          $ref: '#/components/responses/ForbiddenActivity'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: El permiso todavía no está disponible o ha caducado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketConflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/settings:
+    patch:
+      tags: [Operador]
+      summary: Actualizar la configuración de una actividad
+      description: >-
+        `paused` detiene temporalmente las admisiones. `accepting` controla si
+        se permiten turnos nuevos; cambiarlo a `false` no afecta turnos activos.
+        Si `ADMIN_TOKEN` está configurado, se exige autenticación Bearer.
+      security:
+        - bearerAuth: []
+        - {}
+      parameters:
+        - $ref: '#/components/parameters/event'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettingsUpdate'
+      responses:
+        '200':
+          description: Estado actualizado de la actividad.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/State'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenActivity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/reset:
+    post:
+      tags: [Operador]
+      summary: Borrar los turnos y reiniciar las métricas de una actividad
+      description: Conserva la configuración. Si `ADMIN_TOKEN` está configurado, se exige autenticación Bearer.
+      security:
+        - bearerAuth: []
+        - {}
+      parameters:
+        - $ref: '#/components/parameters/event'
+      responses:
+        '200':
+          description: Estado de la actividad vacía.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/State'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenActivity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/health:
+    get:
+      tags: [Servicio]
+      summary: Comprobar la disponibilidad del almacenamiento
+      parameters:
+        - $ref: '#/components/parameters/event'
+      responses:
+        '200':
+          description: Servicio disponible.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, storage]
+                properties:
+                  status:
+                    const: ok
+                  storage:
+                    type: string
+                    enum: [memory, redis, cloudflare-durable-objects]
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/ForbiddenActivity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Token definido en `ADMIN_TOKEN`; solo se exige si la variable está configurada.
+  parameters:
+    event:
+      name: event
+      in: query
+      required: false
+      description: ID de actividad. Si se omite, se usa `EVENT_ID` o el valor predeterminado del backend.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: '^[a-zA-Z0-9._-]{1,64}$'
+  responses:
+    BadRequest:
+      description: Parámetro, identificador o cuerpo no válido; los cuerpos JSON aceptan hasta 16 KiB.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ForbiddenActivity:
+      description: El ID de actividad no está incluido en `ALLOWED_EVENT_IDS`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: No existe ese turno.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Falta el token de operador o no coincide.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unavailable:
+      description: El almacenamiento o el servicio no está disponible temporalmente.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+    TicketConflict:
+      type: object
+      required: [error, ticket]
+      properties:
+        error:
+          type: string
+        ticket:
+          oneOf:
+            - $ref: '#/components/schemas/Ticket'
+            - type: 'null'
+    Ticket:
+      type: object
+      required: [id, status, position, joinedAt, admittedAt, enteredAt, permitExpiresAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [waiting, admitted, entered, expired, cancelled]
+        position:
+          type: [integer, 'null']
+          minimum: 1
+        joinedAt:
+          type: integer
+          description: Marca de tiempo Unix en milisegundos.
+        admittedAt:
+          type: [integer, 'null']
+        enteredAt:
+          type: [integer, 'null']
+        permitExpiresAt:
+          type: [integer, 'null']
+    QueuePosition:
+      type: object
+      required: [position, joinedAt]
+      properties:
+        position:
+          type: integer
+          minimum: 1
+        joinedAt:
+          type: integer
+          description: Marca de tiempo Unix en milisegundos.
+    Settings:
+      type: object
+      required: [capacity, admissionsPerSecond, permitTtlSeconds, paused, accepting]
+      properties:
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 10000
+        admissionsPerSecond:
+          type: integer
+          minimum: 1
+          maximum: 10000
+        permitTtlSeconds:
+          type: integer
+          minimum: 1
+          maximum: 10000
+        paused:
+          type: boolean
+        accepting:
+          type: boolean
+    SettingsUpdate:
+      type: object
+      properties:
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 10000
+        admissionsPerSecond:
+          type: integer
+          minimum: 1
+          maximum: 10000
+        permitTtlSeconds:
+          type: integer
+          minimum: 1
+          maximum: 10000
+        paused:
+          type: boolean
+        accepting:
+          type: boolean
+    Metrics:
+      type: object
+      required: [waiting, admitted, entered, expired, cancelled, total, occupied, requests, errors, averageLatencyMs]
+      properties:
+        waiting:
+          type: integer
+          minimum: 0
+        admitted:
+          type: integer
+          minimum: 0
+        entered:
+          type: integer
+          minimum: 0
+        expired:
+          type: integer
+          minimum: 0
+        cancelled:
+          type: integer
+          minimum: 0
+        total:
+          type: integer
+          minimum: 0
+        occupied:
+          type: integer
+          minimum: 0
+        requests:
+          type: integer
+          minimum: 0
+        errors:
+          type: integer
+          minimum: 0
+        averageLatencyMs:
+          type: integer
+          minimum: 0
+    State:
+      type: object
+      required: [storage, config, metrics, queue]
+      properties:
+        storage:
+          type: string
+          enum: [memory, redis, cloudflare-durable-objects]
+        config:
+          $ref: '#/components/schemas/Settings'
+        metrics:
+          $ref: '#/components/schemas/Metrics'
+        queue:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/QueuePosition'

@@ -1,6 +1,7 @@
 import { createClient } from 'redis';
+import { DEFAULT_TERMINAL_RETENTION_DAYS, terminalRetentionMilliseconds } from './retention.js';
 
-const TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_TERMINAL_RETENTION_MS = terminalRetentionMilliseconds(DEFAULT_TERMINAL_RETENTION_DAYS);
 const TERMINAL_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 
 const EXPIRE_PERMITS = `
@@ -32,6 +33,7 @@ if existing then
     if ticket.status ~= 'expired' and ticket.status ~= 'cancelled' then return raw end
   end
 end
+if redis.call('HGET', KEYS[6], 'accepting') == 'false' then return 'closed' end
 local sequence = redis.call('INCR', KEYS[3])
 local ticket = {
   id = ARGV[2], clientId = ARGV[1], sequence = sequence,
@@ -176,8 +178,17 @@ redis.call('SET', KEYS[6], nextCursor)
 return {nextCursor, removed}
 `;
 
+const RESET_ACTIVITY = `
+for index = 1, #KEYS - 1 do redis.call('DEL', KEYS[index]) end
+redis.call('DEL', KEYS[#KEYS])
+redis.call('HSET', KEYS[#KEYS],
+  'waiting', 0, 'admitted', 0, 'entered', 0, 'expired', 0, 'cancelled', 0,
+  'total', 0, 'requests', 0, 'errors', 0, 'latencyTotalMs', 0)
+return 1
+`;
+
 export class RedisStore {
-  constructor({ url, eventId, defaultConfig }) {
+  constructor({ url, eventId, defaultConfig, terminalRetentionMs = DEFAULT_TERMINAL_RETENTION_MS }) {
     this.client = createClient({ url });
     this.client.on('error', (error) => console.error('Redis:', error.message));
     this.prefix = `sala-espera:${eventId}`;
@@ -195,6 +206,7 @@ export class RedisStore {
       cleanupCursor: `${this.prefix}:cleanup-cursor`,
     };
     this.defaultConfig = defaultConfig;
+    this.terminalRetentionMs = terminalRetentionMs;
     this.nextTerminalCleanupAt = 0;
   }
 
@@ -220,9 +232,10 @@ export class RedisStore {
   async join(clientId, now, id) {
     await this.expirePermits(now);
     const raw = await this.client.eval(JOIN_TICKET, {
-      keys: [this.keys.tickets, this.keys.clients, this.keys.sequence, this.keys.waiting, this.keys.metrics],
+      keys: [this.keys.tickets, this.keys.clients, this.keys.sequence, this.keys.waiting, this.keys.metrics, this.keys.config],
       arguments: [clientId, id, String(now)],
     });
+    if (raw === 'closed') return null;
     const ticket = JSON.parse(raw);
     const rank = ticket.status === 'waiting' ? await this.client.zRank(this.keys.waiting, ticket.id) : null;
     const position = rank === null ? null : rank + 1;
@@ -271,6 +284,16 @@ export class RedisStore {
     return this.getState(Date.now());
   }
 
+  async reset() {
+    await this.client.eval(RESET_ACTIVITY, {
+      keys: [this.keys.tickets, this.keys.clients, this.keys.sequence, this.keys.waiting, this.keys.permits,
+        this.keys.entered, this.keys.rateWindow, this.keys.rateCount, this.keys.cleanupCursor, this.keys.metrics],
+      arguments: [],
+    });
+    this.nextTerminalCleanupAt = 0;
+    return this.getState(Date.now());
+  }
+
   async processAdmissions(now) {
     const admitted = await this.client.eval(ADMIT_WAITING, {
       keys: [this.keys.tickets, this.keys.waiting, this.keys.permits, this.keys.entered, this.keys.config, this.keys.metrics, this.keys.rateWindow, this.keys.rateCount],
@@ -279,7 +302,7 @@ export class RedisStore {
     if (now >= this.nextTerminalCleanupAt) {
       const [cursor] = await this.client.eval(CLEAN_TERMINAL_TICKETS, {
         keys: [this.keys.tickets, this.keys.clients, this.keys.waiting, this.keys.permits, this.keys.entered, this.keys.cleanupCursor],
-        arguments: [String(now - TERMINAL_RETENTION_MS)],
+        arguments: [String(now - this.terminalRetentionMs)],
       });
       this.nextTerminalCleanupAt = now + (String(cursor) === '0' ? TERMINAL_CLEANUP_INTERVAL_MS : 1000);
     }
@@ -303,7 +326,7 @@ export class RedisStore {
     const raws = queuedIds.length ? await this.client.hmGet(this.keys.tickets, queuedIds) : [];
     return {
       storage: 'redis',
-      config: Object.fromEntries(Object.entries(config).map(([key, value]) => [key, key === 'paused' ? value === 'true' : Number(value)])),
+      config: Object.fromEntries(Object.entries(config).map(([key, value]) => [key, ['paused', 'accepting'].includes(key) ? value === 'true' : Number(value)])),
       metrics: {
         waiting: waitingCount,
         admitted,
@@ -316,7 +339,7 @@ export class RedisStore {
         errors: Number(errors ?? 0),
         averageLatencyMs: Number(requests) ? Math.round(Number(latencyTotalMs) / Number(requests)) : 0,
       },
-      queue: raws.flatMap((raw, index) => raw ? [{ id: queuedIds[index], position: index + 1, joinedAt: JSON.parse(raw).createdAt }] : []),
+      queue: raws.flatMap((raw, index) => raw ? [{ position: index + 1, joinedAt: JSON.parse(raw).createdAt }] : []),
     };
   }
 

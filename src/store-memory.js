@@ -1,14 +1,19 @@
-const TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+import { DEFAULT_TERMINAL_RETENTION_DAYS, terminalRetentionMilliseconds } from './retention.js';
+
+const DEFAULT_TERMINAL_RETENTION_MS = terminalRetentionMilliseconds(DEFAULT_TERMINAL_RETENTION_DAYS);
 const TERMINAL_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 
 export class MemoryStore {
-  constructor(defaultConfig) {
+  constructor(defaultConfig, terminalRetentionMs = DEFAULT_TERMINAL_RETENTION_MS) {
     this.config = { ...defaultConfig };
     this.tickets = new Map();
     this.clientTickets = new Map();
     this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, expired: 0, cancelled: 0, entered: 0 };
     this.sequence = 1;
+    this.admissionWindow = -1;
+    this.admittedThisSecond = 0;
     this.lastTerminalCleanupAt = 0;
+    this.terminalRetentionMs = terminalRetentionMs;
   }
 
   async connect() {}
@@ -33,7 +38,7 @@ export class MemoryStore {
   pruneTerminalTickets(now) {
     if (now - this.lastTerminalCleanupAt < TERMINAL_CLEANUP_INTERVAL_MS) return;
     this.lastTerminalCleanupAt = now;
-    const cutoff = now - TERMINAL_RETENTION_MS;
+    const cutoff = now - this.terminalRetentionMs;
     for (const [id, ticket] of this.tickets) {
       if (!['entered', 'expired', 'cancelled'].includes(ticket.status) || ticket.updatedAt > cutoff) continue;
       this.tickets.delete(id);
@@ -44,12 +49,12 @@ export class MemoryStore {
   async join(clientId, now, id) {
     this.expirePermits(now);
     let ticket = this.tickets.get(this.clientTickets.get(clientId));
-    if (!ticket || ticket.status === 'expired' || ticket.status === 'cancelled') {
-      ticket = { id, clientId, sequence: this.sequence++, status: 'waiting', createdAt: now, updatedAt: now };
-      this.tickets.set(ticket.id, ticket);
-      this.clientTickets.set(clientId, ticket.id);
-      this.metrics.total += 1;
-    }
+    if (ticket && ticket.status !== 'expired' && ticket.status !== 'cancelled') return this.publicTicket(ticket);
+    if (!this.config.accepting) return null;
+    ticket = { id, clientId, sequence: this.sequence++, status: 'waiting', createdAt: now, updatedAt: now };
+    this.tickets.set(ticket.id, ticket);
+    this.clientTickets.set(clientId, ticket.id);
+    this.metrics.total += 1;
     return this.publicTicket(ticket);
   }
 
@@ -91,21 +96,40 @@ export class MemoryStore {
     return this.getState(Date.now());
   }
 
+  async reset() {
+    this.tickets.clear();
+    this.clientTickets.clear();
+    this.sequence = 1;
+    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, expired: 0, cancelled: 0, entered: 0 };
+    this.lastTerminalCleanupAt = 0;
+    this.admissionWindow = -1;
+    this.admittedThisSecond = 0;
+    return this.getState(Date.now());
+  }
+
   async processAdmissions(now) {
     this.expirePermits(now);
     if (this.config.paused) return;
+    const window = Math.floor(now / 1000);
+    if (this.admissionWindow !== window) {
+      this.admissionWindow = window;
+      this.admittedThisSecond = 0;
+    }
     const admitted = [...this.tickets.values()].filter((ticket) => ticket.status === 'admitted').length;
     const occupied = admitted + this.metrics.entered;
     const waiting = [...this.tickets.values()]
       .filter((ticket) => ticket.status === 'waiting')
       .sort((a, b) => a.sequence - b.sequence);
-    const count = Math.min(Math.max(0, this.config.capacity - occupied), this.config.admissionsPerSecond, waiting.length);
-    for (const ticket of waiting.slice(0, count)) {
+    const rateRoom = Math.max(0, this.config.admissionsPerSecond - this.admittedThisSecond);
+    const count = Math.min(Math.max(0, this.config.capacity - occupied), rateRoom, waiting.length);
+    const admittedNow = waiting.slice(0, count);
+    for (const ticket of admittedNow) {
       ticket.status = 'admitted';
       ticket.updatedAt = now;
       ticket.admittedAt = now;
       ticket.permitExpiresAt = now + this.config.permitTtlSeconds * 1000;
     }
+    this.admittedThisSecond += admittedNow.length;
   }
 
   async getState(now) {
@@ -128,7 +152,7 @@ export class MemoryStore {
         errors: this.metrics.errors,
         averageLatencyMs: this.metrics.requests ? Math.round(this.metrics.latencyTotalMs / this.metrics.requests) : 0,
       },
-      queue: waiting.slice(0, 20).map((ticket, index) => ({ id: ticket.id, position: index + 1, joinedAt: ticket.createdAt })),
+      queue: waiting.slice(0, 20).map((ticket, index) => ({ position: index + 1, joinedAt: ticket.createdAt })),
     };
   }
 

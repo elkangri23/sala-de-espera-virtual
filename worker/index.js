@@ -1,19 +1,24 @@
 import { DurableObject } from 'cloudflare:workers';
+import { terminalRetentionMilliseconds } from '../src/retention.js';
+import { formatPrometheusMetrics } from '../src/prometheus.js';
+import { SECURITY_HEADERS } from '../src/security-headers.js';
 
 const DEFAULTS = {
   capacity: 10,
   admissionsPerSecond: 2,
   permitTtlSeconds: 30,
   paused: false,
+  accepting: true,
 };
-const TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const TERMINAL_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 const TERMINAL_CLEANUP_BATCH_SIZE = 500;
+const MAX_JSON_BODY_BYTES = 16_384;
 const CONFIG_ENV = {
   capacity: 'CAPACITY',
   admissionsPerSecond: 'ADMISSIONS_PER_SECOND',
   permitTtlSeconds: 'PERMIT_TTL_SECONDS',
   paused: 'PAUSED',
+  accepting: 'ACCEPTING',
 };
 
 class ClientInputError extends Error {}
@@ -21,24 +26,29 @@ class ClientInputError extends Error {}
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    if (!url.pathname.startsWith('/api/')) return withSecurityHeaders(await env.ASSETS.fetch(request));
 
-    if (request.method === 'PATCH' && url.pathname === '/api/settings' && !hasValidAdminToken(request, env.ADMIN_TOKEN)) {
-      return Response.json(
-        { error: 'Se requiere un token de operador válido para cambiar la configuración.' },
+    const protectedMutation = (request.method === 'PATCH' && url.pathname === '/api/settings')
+      || (request.method === 'POST' && url.pathname === '/api/reset');
+    if (protectedMutation && !hasValidAdminToken(request, env.ADMIN_TOKEN)) {
+      return withSecurityHeaders(Response.json(
+        { error: 'Se requiere un token de operador válido para realizar esta acción.' },
         { status: 401, headers: { 'cache-control': 'no-store' } },
-      );
+      ));
     }
 
     const eventId = url.searchParams.get('event') || env.EVENT_ID || 'demo';
     if (!/^[a-zA-Z0-9._-]{1,64}$/.test(eventId)) {
-      return Response.json({ error: 'event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).' }, { status: 400 });
+      return withSecurityHeaders(Response.json({ error: 'event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).' }, { status: 400 }));
     }
     if (!eventIsAllowed(eventId, env)) {
-      return Response.json({ error: 'Esta actividad no está permitida por ALLOWED_EVENT_IDS.' }, { status: 403 });
+      return withSecurityHeaders(Response.json({ error: 'Esta actividad no está permitida por ALLOWED_EVENT_IDS.' }, { status: 403 }));
     }
     const id = env.QUEUE.idFromName(eventId);
-    return env.QUEUE.get(id).fetch(request);
+    const objectRequest = request.method === 'GET' && url.pathname === '/api/metrics' && url.searchParams.get('event') !== eventId
+      ? new Request(`${url.origin}${url.pathname}?event=${encodeURIComponent(eventId)}`, request)
+      : request;
+    return withSecurityHeaders(await env.QUEUE.get(id).fetch(objectRequest));
   },
 };
 
@@ -46,6 +56,7 @@ export class QueueDurableObject extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.nextTerminalCleanupAt = 0;
+    this.terminalRetentionMs = terminalRetentionMilliseconds(env.TERMINAL_RETENTION_DAYS);
     this.ready = ctx.blockConcurrencyWhile(async () => {
       const sql = ctx.storage.sql;
       sql.exec(`CREATE TABLE IF NOT EXISTS tickets (
@@ -67,7 +78,7 @@ export class QueueDurableObject extends DurableObject {
       sql.exec('CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value REAL NOT NULL)');
       sql.exec('CREATE TABLE IF NOT EXISTS metadata (name TEXT PRIMARY KEY, value INTEGER NOT NULL)');
       for (const [name, fallback] of Object.entries(DEFAULTS)) {
-        const value = name === 'paused'
+        const value = ['paused', 'accepting'].includes(name)
           ? booleanValue(env[CONFIG_ENV[name]], fallback) ? 1 : 0
           : positiveInt(env[CONFIG_ENV[name]] ?? fallback, fallback);
         sql.exec('INSERT OR IGNORE INTO config (name, value) VALUES (?, ?)', name, value);
@@ -96,11 +107,25 @@ export class QueueDurableObject extends DurableObject {
       responseStatus = status;
       return Response.json(data, { status, headers: { 'cache-control': 'no-store' } });
     };
+    const sendText = (status, data) => {
+      responseStatus = status;
+      return new Response(data, {
+        status,
+        headers: {
+          'cache-control': 'no-store',
+          'content-type': 'text/plain; version=0.0.4; charset=utf-8',
+        },
+      });
+    };
 
     try {
       await this.pruneTerminalTickets(Date.now());
       if (request.method === 'GET' && path === '/api/health') {
         return sendJson(200, { status: 'ok', storage: 'cloudflare-durable-objects' });
+      }
+      if (request.method === 'GET' && path === '/api/metrics') {
+        const state = await this.getState(Date.now());
+        return sendText(200, formatPrometheusMetrics(state, url.searchParams.get('event') || 'demo'));
       }
       if (request.method === 'GET' && path === '/api/state') {
         return sendJson(200, await this.getState(Date.now()));
@@ -110,7 +135,9 @@ export class QueueDurableObject extends DurableObject {
         if (typeof clientId !== 'string' || clientId.length < 8 || clientId.length > 100) {
           return sendJson(400, { error: 'clientId debe tener entre 8 y 100 caracteres.' });
         }
-        return sendJson(200, await this.join(clientId, Date.now()));
+        const ticket = await this.join(clientId, Date.now());
+        if (!ticket) return sendJson(409, { error: 'Esta actividad no acepta turnos nuevos en este momento.' });
+        return sendJson(200, ticket);
       }
       if (request.method === 'GET' && path.startsWith('/api/tickets/')) {
         const ticket = await this.getTicket(path.split('/').at(-1), Date.now());
@@ -140,7 +167,7 @@ export class QueueDurableObject extends DurableObject {
         const values = {};
         for (const name of Object.keys(DEFAULTS)) {
           if (body[name] === undefined) continue;
-          if (name === 'paused') {
+          if (['paused', 'accepting'].includes(name)) {
             if (typeof body[name] !== 'boolean') {
               return sendJson(400, { error: 'paused debe ser true o false.' });
             }
@@ -157,6 +184,14 @@ export class QueueDurableObject extends DurableObject {
           this.ctx.storage.sql.exec('UPDATE config SET value = ? WHERE name = ?', value, name);
         }
         await this.scheduleNext(Date.now());
+        return sendJson(200, await this.getState(Date.now()));
+      }
+      if (request.method === 'POST' && path === '/api/reset') {
+        this.ctx.storage.sql.exec('DELETE FROM tickets');
+        this.ctx.storage.sql.exec('DELETE FROM clients');
+        this.ctx.storage.sql.exec(`DELETE FROM sqlite_sequence WHERE name = 'tickets'`);
+        this.ctx.storage.sql.exec('UPDATE counters SET value = 0');
+        this.nextTerminalCleanupAt = 0;
         return sendJson(200, await this.getState(Date.now()));
       }
       return sendJson(404, { error: 'Ruta no encontrada.' });
@@ -180,6 +215,10 @@ export class QueueDurableObject extends DurableObject {
       await this.scheduleNext(now);
       return this.publicTicket(existing);
     }
+    const accepting = this.ctx.storage.sql.exec(
+      `SELECT value FROM config WHERE name = 'accepting'`,
+    ).one().value;
+    if (!accepting) return null;
 
     const id = crypto.randomUUID();
     this.ctx.storage.sql.exec(
@@ -243,14 +282,14 @@ export class QueueDurableObject extends DurableObject {
     this.expirePermits(now);
     const sql = this.ctx.storage.sql;
     const configRows = sql.exec('SELECT name, value FROM config').toArray();
-    const config = Object.fromEntries(configRows.map((row) => [row.name, row.name === 'paused' ? Boolean(row.value) : row.value]));
+    const config = Object.fromEntries(configRows.map((row) => [row.name, ['paused', 'accepting'].includes(row.name) ? Boolean(row.value) : row.value]));
     const count = (status) => sql.exec('SELECT COUNT(*) AS count FROM tickets WHERE status = ?', status).one().count;
     const waiting = count('waiting');
     const admitted = count('admitted');
     const entered = this.counter('entered');
     const queue = sql.exec(
-      `SELECT id, created_at FROM tickets WHERE status = 'waiting' ORDER BY sequence LIMIT 20`,
-    ).toArray().map((row, index) => ({ id: row.id, position: index + 1, joinedAt: row.created_at }));
+      `SELECT created_at FROM tickets WHERE status = 'waiting' ORDER BY sequence LIMIT 20`,
+    ).toArray().map((row, index) => ({ position: index + 1, joinedAt: row.created_at }));
     const requests = this.counter('requests');
     return {
       storage: 'cloudflare-durable-objects',
@@ -288,7 +327,7 @@ export class QueueDurableObject extends DurableObject {
   async pruneTerminalTickets(now) {
     if (now < this.nextTerminalCleanupAt) return;
     const sql = this.ctx.storage.sql;
-    const cutoff = now - TERMINAL_RETENTION_MS;
+    const cutoff = now - this.terminalRetentionMs;
     const candidates = sql.exec(
       `SELECT id FROM tickets WHERE status IN ('entered', 'expired', 'cancelled') AND updated_at <= ?
        ORDER BY updated_at LIMIT ?`,
@@ -318,7 +357,7 @@ export class QueueDurableObject extends DurableObject {
   admitWaiting(now) {
     this.expirePermits(now);
     const sql = this.ctx.storage.sql;
-    const config = Object.fromEntries(sql.exec('SELECT name, value FROM config').toArray().map((row) => [row.name, row.name === 'paused' ? Boolean(row.value) : row.value]));
+    const config = Object.fromEntries(sql.exec('SELECT name, value FROM config').toArray().map((row) => [row.name, ['paused', 'accepting'].includes(row.name) ? Boolean(row.value) : row.value]));
     if (config.paused) return 0;
     const window = Math.floor(now / 1000);
     if (this.counter('admission_window') !== window) {
@@ -344,7 +383,7 @@ export class QueueDurableObject extends DurableObject {
 
   async scheduleNext(now) {
     const sql = this.ctx.storage.sql;
-    const config = Object.fromEntries(sql.exec('SELECT name, value FROM config').toArray().map((row) => [row.name, row.name === 'paused' ? Boolean(row.value) : row.value]));
+    const config = Object.fromEntries(sql.exec('SELECT name, value FROM config').toArray().map((row) => [row.name, ['paused', 'accepting'].includes(row.name) ? Boolean(row.value) : row.value]));
     const waiting = sql.exec(`SELECT COUNT(*) AS count FROM tickets WHERE status = 'waiting'`).one().count;
     const admitted = sql.exec(`SELECT COUNT(*) AS count FROM tickets WHERE status = 'admitted'`).one().count;
     const entered = this.counter('entered');
@@ -401,13 +440,41 @@ export class QueueDurableObject extends DurableObject {
 }
 
 async function readJson(request) {
-  const text = await request.text();
-  if (text.length > 16_384) throw new ClientInputError('El cuerpo de la solicitud es demasiado grande.');
+  if (Number(request.headers.get('content-length')) > MAX_JSON_BODY_BYTES) {
+    await request.body?.cancel().catch(() => {});
+    throw new ClientInputError('El cuerpo de la solicitud es demasiado grande.');
+  }
+  let text = '';
+  const reader = request.body?.getReader();
+  if (reader) {
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > MAX_JSON_BODY_BYTES) {
+          await reader.cancel().catch(() => {});
+          throw new ClientInputError('El cuerpo de la solicitud es demasiado grande.');
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  let value;
   try {
-    return JSON.parse(text || '{}');
+    value = JSON.parse(text || '{}');
   } catch {
     throw new ClientInputError('El cuerpo debe ser JSON válido.');
   }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ClientInputError('El cuerpo debe ser un objeto JSON.');
+  }
+  return value;
 }
 
 function positiveInt(value, fallback) {
@@ -442,4 +509,14 @@ function hasValidAdminToken(request, expectedToken) {
   let difference = 0;
   for (let index = 0; index < expected.length; index += 1) difference |= expected[index] ^ supplied[index];
   return difference === 0;
+}
+
+function withSecurityHeaders(response) {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }

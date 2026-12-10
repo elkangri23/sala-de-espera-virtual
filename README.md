@@ -60,7 +60,7 @@ El proyecto incluye una simulación local con interfaz web, una API HTTP en Node
 npm start
 ```
 
-Abre <http://localhost:3000>. Puedes ajustar el aforo, las admisiones por segundo y la vigencia del permiso desde «Configuración de la simulación». Cada actividad conserva su propia cola y configuración: por ejemplo, <http://localhost:3000/?event=concierto-b> abre una actividad separada llamada `concierto-b`. El identificador admite letras, números, punto, guion y guion bajo, hasta 64 caracteres. Para limitar los IDs aceptados, define `ALLOWED_EVENT_IDS` como una lista separada por comas; admite IDs exactos y prefijos con `*` (por ejemplo, `concierto-a,prueba-*`). El ID predeterminado de `EVENT_ID` siempre queda permitido. Si se omite la lista, se aceptan todos los IDs válidos, adecuado para pruebas locales.
+Abre <http://localhost:3000>. Puedes ajustar el aforo, las admisiones por segundo y la vigencia del permiso desde «Configuración de la simulación». Usa «Cambiar de actividad» en la página o `?event=concierto-b` para abrir una actividad aislada llamada `concierto-b`; cada actividad conserva su propia cola y configuración. El botón «Copiar enlace de esta actividad» prepara una URL compartible con solo el identificador de actividad. El identificador admite letras, números, punto, guion y guion bajo, hasta 64 caracteres. Para limitar los IDs aceptados, define `ALLOWED_EVENT_IDS` como una lista separada por comas; admite IDs exactos y prefijos con `*` (por ejemplo, `concierto-a,prueba-*`). El ID predeterminado de `EVENT_ID` siempre queda permitido. Si se omite la lista, se aceptan todos los IDs válidos, adecuado para pruebas locales.
 
 En despliegues públicos, define `ADMIN_TOKEN` para exigir autorización al cambiar los ajustes de la simulación. La interfaz incluye un campo de contraseña y lo conserva solo en la sesión actual del navegador. Si `ADMIN_TOKEN` está vacío o no se configura, los ajustes siguen abiertos para facilitar el desarrollo local. En PowerShell puedes proteger la API Node antes de arrancarla:
 
@@ -69,7 +69,7 @@ $env:ADMIN_TOKEN = 'elige-un-secreto-largo'
 npm start
 ```
 
-Docker Compose también lee `ADMIN_TOKEN` y `ALLOWED_EVENT_IDS` del entorno del host. Para limitar las actividades en Compose, por ejemplo, en PowerShell define `$env:ALLOWED_EVENT_IDS = 'sala-espera-compose,prueba-*'` antes de levantarlo; si no defines la variable, seguirá aceptando cualquier ID válido. Para proteger los ajustes, define `$env:ADMIN_TOKEN` antes de `docker compose up --build`. Para desarrollo local con Wrangler, puedes definir `ADMIN_TOKEN` en `.dev.vars`; ese archivo queda excluido de Git. En Cloudflare, configura `ADMIN_TOKEN` como un secreto del Worker desde el panel de Cloudflare y escribe el mismo valor en el campo del panel de la aplicación. No guardes el secreto en `wrangler.jsonc` ni en el repositorio.
+Docker Compose también lee `ADMIN_TOKEN`, `ALLOWED_EVENT_IDS` y `TERMINAL_RETENTION_DAYS` del entorno del host. Para limitar las actividades en Compose, por ejemplo, en PowerShell define `$env:ALLOWED_EVENT_IDS = 'sala-espera-compose,prueba-*'` antes de levantarlo; si no defines la variable, seguirá aceptando cualquier ID válido. Para proteger los ajustes, define `$env:ADMIN_TOKEN` antes de `docker compose up --build`. Para desarrollo local con Wrangler, puedes definir `ADMIN_TOKEN` en `.dev.vars`; ese archivo queda excluido de Git. En Cloudflare, configura `ADMIN_TOKEN` como un secreto del Worker desde el panel y escribe el mismo valor en el campo del panel de la aplicación. No guardes el secreto en `wrangler.jsonc` ni en el repositorio.
 
 Para levantar la API tradicional y Redis persistente con un único comando, usa:
 
@@ -85,7 +85,7 @@ En otra terminal, genera visitantes de prueba y un resumen de latencia, errores 
 npm run load -- --event prueba-1 --users 50 --concurrency 10 --polls 3 --pause-ms 1000
 ```
 
-El generador hace una ráfaga de entradas, repite cada entrada con la misma identidad y consulta cada turno. `--event` permite aislar sus datos del resto de actividades. Imprime un informe JSON por consola. Limita la ejecución a un máximo de 10000 visitantes y 500 solicitudes simultáneas; empieza con los valores predeterminados antes de aumentarlos.
+El generador hace una ráfaga de entradas, repite cada entrada con la misma identidad y consulta cada turno. `--event` permite aislar sus datos del resto de actividades. Imprime un informe JSON por consola con `validation.failedChecks`; devuelve un código de salida distinto de cero si falla una solicitud o alguna comprobación de idempotencia, aforo, ritmo observado u orden de la fila. El ritmo necesita observar al menos una admisión para considerarse válido. Limita la ejecución a un máximo de 10000 visitantes y 500 solicitudes simultáneas; empieza con los valores predeterminados antes de aumentarlos.
 
 ### Versión tradicional con Redis
 
@@ -170,7 +170,7 @@ Como orden de magnitud, la ejecución local de 200 visitantes hizo 1202 llamadas
 
 Por tanto, el prototipo identifica los componentes y medidores que afectan al coste, pero no declara ganadora a ninguna arquitectura en precio. Las tarifas cambian y deben revisarse antes de desplegar; precios oficiales consultados el 10-12-2026: [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) y [Redis Cloud](https://redis.io/pricing/).
 
-Los valores iniciales también se pueden cambiar con `PORT`, `CAPACITY`, `ADMISSIONS_PER_SECOND` y `PERMIT_TTL_SECONDS`. Por ejemplo:
+Los valores iniciales también se pueden cambiar con `PORT`, `CAPACITY`, `ADMISSIONS_PER_SECOND`, `PERMIT_TTL_SECONDS` y `ACCEPTING` (`true` por defecto). Por ejemplo:
 
 ```bash
 CAPACITY=5 ADMISSIONS_PER_SECOND=1 PERMIT_TTL_SECONDS=20 npm start
@@ -180,21 +180,29 @@ En PowerShell, usa `$env:CAPACITY=5` (y los nombres equivalentes) antes de `npm 
 
 ### API local
 
+El contrato OpenAPI 3.1 de las rutas, parámetros, respuestas, errores y modelos está en [`openapi.yaml`](openapi.yaml).
+
+La API y los recursos estáticos incluyen una política CSP que limita scripts, estilos, fuentes y conexiones; también prohíben el framing, el sniffing de tipos MIME y el acceso del navegador a cámara, micrófono y geolocalización.
+
 - `GET /api/state`: configuración y métricas de la simulación.
-- `POST /api/join` con `{"clientId":"identificador-estable"}`: crea o recupera el turno del visitante.
-- `GET /api/tickets/:id`: consulta posición y estado.
+- `GET /api/metrics`: métricas agregadas en formato Prometheus 0.0.4 para scraping; admite el mismo parámetro `?event=...` que el resto de rutas.
+- `POST /api/join` con `{"clientId":"identificador-estable"}`: crea o recupera el turno del visitante; devuelve HTTP 409 si la cola está cerrada y el visitante no tiene ya un turno activo.
+- `GET /api/tickets/:id`: consulta posición y estado. El resumen público de `/api/state` muestra posición y hora de entrada, pero no revela IDs de turnos.
 - `DELETE /api/tickets/:id`: cancela un turno que sigue esperando; repetir la petición es seguro. Los turnos admitidos o ya consumidos no se cancelan.
 - `POST /api/tickets/:id/enter`: consume el permiso de admisión.
-- `PATCH /api/settings`: actualiza `capacity`, `admissionsPerSecond`, `permitTtlSeconds` o `paused` (booleano).
+- `PATCH /api/settings`: actualiza `capacity`, `admissionsPerSecond`, `permitTtlSeconds`, `paused` o `accepting` (los dos últimos son booleanos).
+- `POST /api/reset`: elimina los turnos y reinicia las métricas de la actividad seleccionada; conserva la configuración.
 - `GET /api/health`: estado del proceso.
 
 `GET /api/health` también informa qué almacenamiento está activo (`memory`, `redis` o `cloudflare-durable-objects`).
 
-Cuando `ADMIN_TOKEN` está configurado, `PATCH /api/settings` requiere `Authorization: Bearer <token>` y responde HTTP 401 si falta o no coincide. El token no forma parte del JSON de ajustes ni de la respuesta de la API.
+El límite de admisiones se aplica por ventana de segundo de reloj y por actividad en los tres almacenamientos; la implementación en memoria mantiene el mismo contador que Redis y Durable Objects.
 
-Los detalles de turnos consumidos, caducados y cancelados se eliminan automáticamente siete días después de su estado terminal. Las métricas acumuladas se conservan; el total de admisiones consumidas sigue contando para el aforo aunque se elimine el detalle del turno. Por eso, consultar un turno terminado después de ese plazo devuelve HTTP 404.
+Cuando `ADMIN_TOKEN` está configurado, `PATCH /api/settings` y `POST /api/reset` requieren `Authorization: Bearer <token>` y responden HTTP 401 si falta o no coincide. El panel pide confirmación antes de reiniciar la actividad. El token no forma parte del JSON de ajustes ni de la respuesta de la API.
 
-La interfaz permite salir de la fila antes de la admisión. La cancelación libera la posición de espera inmediatamente, aparece en la métrica «Salieron» y el mismo navegador puede pedir un turno nuevo; después de la admisión, el sistema devuelve HTTP 409 para no liberar una plaza mientras el permiso aún está vigente. Desde la configuración también se pueden pausar y reanudar las admisiones sin perder la fila; los permisos ya emitidos conservan su caducidad. Para turnos dentro de las plazas disponibles, la pantalla muestra una orientación de espera basada en el ritmo configurado. No da una ETA cuando la pausa está activa, el aforo está completo o las plazas disponibles no alcanzan la posición del turno. El panel registra hasta 60 lecturas recientes de personas esperando y plazas ocupadas; el historial está en la pestaña actual y se reinicia al recargar. El navegador conserva el identificador de turno ante errores temporales, limita cada solicitud a ocho segundos y espacia los sondeos cuando el servicio falla.
+Los detalles de turnos consumidos, caducados y cancelados se eliminan automáticamente después del plazo definido en `TERMINAL_RETENTION_DAYS`, cuyo valor predeterminado es siete días. Configura un entero de 1 a 365 días en el entorno de Node.js/Docker Compose o en `wrangler.jsonc`; los valores ausentes o inválidos vuelven a siete días. Las métricas acumuladas se conservan; el total de admisiones consumidas sigue contando para el aforo aunque se elimine el detalle del turno. Por eso, consultar un turno terminado después de ese plazo devuelve HTTP 404.
+
+La interfaz permite salir de la fila antes de la admisión. La cancelación libera la posición de espera inmediatamente, aparece en la métrica «Salieron» y el mismo navegador puede pedir un turno nuevo; después de la admisión, el sistema devuelve HTTP 409 para no liberar una plaza mientras el permiso aún está vigente. Desde la configuración también se puede cerrar la cola a nuevos turnos o pausar las admisiones: cerrar la cola conserva y sigue procesando los turnos existentes, mientras que pausar detiene su avance. Los permisos ya emitidos conservan su caducidad. Para turnos dentro de las plazas disponibles, la pantalla muestra una orientación de espera basada en el ritmo configurado. No da una ETA cuando la pausa está activa, el aforo está completo o las plazas disponibles no alcanzan la posición del turno. El panel registra hasta 60 lecturas recientes de personas esperando y plazas ocupadas; el historial se puede descargar como CSV, permanece en la pestaña actual y se reinicia al recargar. El navegador conserva el identificador de turno ante errores temporales, limita cada solicitud a ocho segundos y espacia los sondeos cuando el servicio falla.
 
 ## Terminado cuando
 

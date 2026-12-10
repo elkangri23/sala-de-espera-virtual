@@ -19,6 +19,30 @@ const appNotice = $('#app-notice');
 const adminTokenInput = $('[name="adminToken"]');
 adminTokenInput.value = sessionStorage.getItem('sala-espera-admin-token') ?? '';
 $('#event-indicator').textContent = `ACTIVIDAD: ${eventId || 'PREDETERMINADA'}`;
+$('#activity-id').value = eventId;
+
+$('#activity-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const activityId = $('#activity-id').value.trim();
+  const destination = new URL(window.location.href);
+  if (activityId) destination.searchParams.set('event', activityId);
+  else destination.searchParams.delete('event');
+  window.location.assign(`${destination.pathname}${destination.search}${destination.hash}`);
+});
+
+$('#copy-activity-link').addEventListener('click', async () => {
+  const shareUrl = new URL(window.location.pathname, window.location.origin);
+  if (eventId) shareUrl.searchParams.set('event', eventId);
+  const feedback = $('#activity-share-feedback');
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error('El navegador no permite copiar automáticamente.');
+    await navigator.clipboard.writeText(shareUrl.toString());
+    feedback.textContent = 'Enlace copiado. Ya puedes compartir esta actividad.';
+  } catch {
+    feedback.textContent = 'No se pudo copiar. Copia la dirección de esta página desde la barra del navegador.';
+  }
+  feedback.hidden = false;
+});
 
 function showNotice(message, kind) {
   appNotice.textContent = message;
@@ -43,8 +67,14 @@ function getOrCreateClientId() {
 }
 
 function recordQueueHistory(state) {
-  queueHistory.push({ waiting: state.metrics.waiting, occupied: state.metrics.occupied });
+  queueHistory.push({
+    timestamp: new Date().toISOString(),
+    waiting: state.metrics.waiting,
+    occupied: state.metrics.occupied,
+    capacity: state.config.capacity,
+  });
   if (queueHistory.length > MAX_HISTORY_POINTS) queueHistory.shift();
+  $('#download-history').disabled = false;
 
   const maximum = Math.max(1, ...queueHistory.flatMap((point) => [point.waiting, point.occupied]));
   $('#history-max-label').textContent = String(maximum);
@@ -74,6 +104,28 @@ function recordQueueHistory(state) {
   $('#history-description').textContent = description;
   $('#history-summary').textContent = description;
 }
+
+function csvCell(value) {
+  let text = String(value);
+  if (/^[\u0000-\u0020]*[=+@-]/.test(text)) text = `'${text}`;
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
+$('#download-history').addEventListener('click', () => {
+  if (queueHistory.length === 0) return;
+  const rows = [
+    ['fecha_utc', 'actividad', 'esperando', 'plazas_ocupadas', 'aforo'],
+    ...queueHistory.map(({ timestamp, waiting, occupied, capacity }) => [timestamp, eventId || 'predeterminada', waiting, occupied, capacity]),
+  ];
+  const csv = `\uFEFF${rows.map((row) => row.map(csvCell).join(',')).join('\r\n')}\r\n`;
+  const blobUrl = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  const activitySlug = (eventId || 'predeterminada').replace(/[^A-Za-z0-9._-]/g, '_');
+  link.href = blobUrl;
+  link.download = `sala-espera-${activitySlug}-historial.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+});
 
 async function request(path, options = {}) {
   const controller = new AbortController();
@@ -105,6 +157,7 @@ async function request(path, options = {}) {
 function setTicket(ticket) {
   hideNotice('connection');
   currentTicket = ticket;
+  if (!['expired', 'cancelled'].includes(ticket.status)) hideNotice('queue-closed');
   ticketId = ticket.id;
   localStorage.setItem(TICKET_KEY, ticket.id);
   $('#empty-state').hidden = true;
@@ -125,8 +178,9 @@ function setTicket(ticket) {
   $('#status-message').textContent = messages[ticket.status];
   renderWaitEstimate(ticket);
   $('#progress-track').hidden = ticket.status !== 'waiting';
-  $('#progress-bar').style.width = ticket.position ? `${Math.max(3, 100 / ticket.position)}%` : '3%';
+  $('#progress-bar').value = ticket.position ? Math.max(3, 100 / ticket.position) : 3;
   joinButton.hidden = !['expired', 'cancelled'].includes(ticket.status);
+  joinButton.disabled = currentState?.config.accepting === false && ['expired', 'cancelled'].includes(ticket.status);
   enterButton.hidden = ticket.status !== 'admitted';
   leaveButton.hidden = ticket.status !== 'waiting';
   if (ticket.status === 'expired') localStorage.removeItem(TICKET_KEY);
@@ -147,9 +201,13 @@ async function refreshTicket() {
       $('#empty-state').hidden = false;
       $('#status-pill').textContent = 'SIN TURNO';
       joinButton.hidden = false;
+      joinButton.disabled = currentState?.config.accepting === false;
       enterButton.hidden = true;
       leaveButton.hidden = true;
       $('#wait-estimate').hidden = true;
+      if (currentState?.config.accepting === false) {
+        showNotice('Esta actividad no acepta turnos nuevos en este momento.', 'queue-closed');
+      } else hideNotice('queue-closed');
       return true;
     }
     if (error.status === 400 || error.status === 403) {
@@ -184,8 +242,20 @@ async function refreshState() {
       'cloudflare-durable-objects': 'CLOUDFLARE DO',
     };
     $('#storage-mode').textContent = `ARQUITECTURA: ${architectureNames[state.storage] ?? state.storage.toUpperCase()}`;
-    $('#admission-status').textContent = state.config.paused ? 'ADMISIONES PAUSADAS' : 'ADMISIONES ACTIVAS';
+    const admissionStatus = !state.config.accepting
+      ? 'COLA CERRADA'
+      : state.config.paused ? 'ADMISIONES PAUSADAS' : 'ADMISIONES ACTIVAS';
+    const admissionStatusElement = $('#admission-status');
+    if (admissionStatusElement.textContent !== admissionStatus) admissionStatusElement.textContent = admissionStatus;
     $('.live').dataset.paused = String(state.config.paused);
+    $('.live').dataset.accepting = String(state.config.accepting);
+    const hasActiveTicket = currentTicket && !['expired', 'cancelled'].includes(currentTicket.status);
+    joinButton.disabled = !state.config.accepting && !hasActiveTicket;
+    if (!state.config.accepting && !hasActiveTicket) {
+      showNotice('Esta actividad no acepta turnos nuevos en este momento.', 'queue-closed');
+    } else {
+      hideNotice('queue-closed');
+    }
     if (currentTicket) renderWaitEstimate(currentTicket);
     for (const [name, value] of Object.entries(state.config)) {
       const input = $(`[name="${name}"]`);
@@ -259,7 +329,8 @@ joinButton.addEventListener('click', async () => {
   } catch (error) {
     showNotice(error.message, 'entry');
   } finally {
-    joinButton.disabled = false;
+    joinButton.disabled = currentState?.config.accepting === false
+      && (!currentTicket || ['expired', 'cancelled'].includes(currentTicket.status));
   }
 });
 
@@ -291,6 +362,7 @@ leaveButton.addEventListener('click', async () => {
 const settingsForm = $('#settings-form');
 const settingsFeedback = $('#settings-feedback');
 const settingsSubmitButton = settingsForm.querySelector('button[type="submit"]');
+const resetActivityButton = $('#reset-activity');
 
 function showSettingsFeedback(message, kind) {
   settingsFeedback.textContent = message;
@@ -304,14 +376,45 @@ settingsForm.addEventListener('input', () => {
   delete settingsFeedback.dataset.kind;
 });
 
+resetActivityButton.addEventListener('click', async () => {
+  if (resetActivityButton.disabled || settingsSubmitButton.disabled) return;
+  const activityName = eventId ? `la actividad «${eventId}»` : 'la actividad predeterminada';
+  if (!window.confirm(`Se eliminarán los turnos y las métricas de ${activityName}. La configuración se conservará. Esta acción no se puede deshacer. ¿Continuar?`)) return;
+
+  const adminToken = adminTokenInput.value.trim();
+  if (adminToken) sessionStorage.setItem('sala-espera-admin-token', adminToken);
+  else sessionStorage.removeItem('sala-espera-admin-token');
+  resetActivityButton.disabled = true;
+  settingsSubmitButton.disabled = true;
+  resetActivityButton.textContent = 'Reiniciando…';
+  showSettingsFeedback('Reiniciando la actividad…', 'success');
+  try {
+    await request('/api/reset', {
+      method: 'POST',
+      headers: adminToken ? { authorization: `Bearer ${adminToken}` } : {},
+    });
+    showSettingsFeedback('Actividad reiniciada. Se conservó su configuración.', 'success');
+    queueHistory.length = 0;
+    await refreshState();
+    await refreshTicket();
+  } catch (error) {
+    showSettingsFeedback(`No se pudo reiniciar: ${error.message}`, 'error');
+  } finally {
+    resetActivityButton.disabled = false;
+    settingsSubmitButton.disabled = false;
+    resetActivityButton.textContent = 'Reiniciar esta actividad';
+  }
+});
+
 settingsForm.addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (settingsSubmitButton.disabled) return;
+  if (settingsSubmitButton.disabled || resetActivityButton.disabled) return;
   const formData = new FormData(event.currentTarget);
   const values = {
     capacity: Number(formData.get('capacity')),
     admissionsPerSecond: Number(formData.get('admissionsPerSecond')),
     permitTtlSeconds: Number(formData.get('permitTtlSeconds')),
+    accepting: formData.get('accepting') === 'on',
     paused: formData.get('paused') === 'on',
   };
   const adminToken = String(formData.get('adminToken') ?? '').trim();

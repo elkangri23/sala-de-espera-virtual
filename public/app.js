@@ -1,13 +1,37 @@
+const eventId = new URLSearchParams(window.location.search).get('event') ?? '';
+const storageScope = eventId ? `:${encodeURIComponent(eventId)}` : '';
 const CLIENT_KEY = 'sala-espera-client-id';
-const TICKET_KEY = 'sala-espera-ticket-id';
+const TICKET_KEY = `sala-espera-ticket-id${storageScope}`;
 const clientId = getOrCreateClientId();
 let ticketId = localStorage.getItem(TICKET_KEY);
 let currentTicket = null;
+let currentState = null;
+let pollDelayMs = 1500;
+const queueHistory = [];
+const MAX_HISTORY_POINTS = 60;
 
 const $ = (selector) => document.querySelector(selector);
 const joinButton = $('#join-button');
 const enterButton = $('#enter-button');
+const leaveButton = $('#leave-button');
 const ticketState = $('#ticket-state');
+const appNotice = $('#app-notice');
+const adminTokenInput = $('[name="adminToken"]');
+adminTokenInput.value = sessionStorage.getItem('sala-espera-admin-token') ?? '';
+$('#event-indicator').textContent = `ACTIVIDAD: ${eventId || 'PREDETERMINADA'}`;
+
+function showNotice(message, kind) {
+  appNotice.textContent = message;
+  appNotice.dataset.kind = kind;
+  appNotice.hidden = false;
+}
+
+function hideNotice(kind) {
+  if (kind && appNotice.dataset.kind !== kind) return;
+  appNotice.hidden = true;
+  appNotice.textContent = '';
+  delete appNotice.dataset.kind;
+}
 
 function getOrCreateClientId() {
   let id = localStorage.getItem(CLIENT_KEY);
@@ -18,14 +42,68 @@ function getOrCreateClientId() {
   return id;
 }
 
-async function request(path, options) {
-  const response = await fetch(path, { headers: { 'content-type': 'application/json' }, ...options });
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.error || 'No se pudo completar la solicitud.');
-  return body;
+function recordQueueHistory(state) {
+  queueHistory.push({ waiting: state.metrics.waiting, occupied: state.metrics.occupied });
+  if (queueHistory.length > MAX_HISTORY_POINTS) queueHistory.shift();
+
+  const maximum = Math.max(1, ...queueHistory.flatMap((point) => [point.waiting, point.occupied]));
+  $('#history-max-label').textContent = String(maximum);
+  const x = (index) => 6 + (queueHistory.length === 1 ? 348 : (index / (queueHistory.length - 1)) * 348);
+  const y = (value) => 108 - (Math.max(0, value) / maximum) * 96;
+  const waitingPoints = queueHistory.map((point, index) => `${x(index)},${y(point.waiting)}`).join(' ');
+  const occupiedPoints = queueHistory.map((point, index) => `${x(index)},${y(point.occupied)}`).join(' ');
+  $('#waiting-history-line').setAttribute('points', waitingPoints);
+  $('#occupied-history-line').setAttribute('points', occupiedPoints);
+
+  const latest = queueHistory.at(-1);
+  for (const [selector, value] of [
+    ['#waiting-history-point', latest.waiting],
+    ['#occupied-history-point', latest.occupied],
+  ]) {
+    const point = $(selector);
+    point.setAttribute('cx', String(x(queueHistory.length - 1)));
+    point.setAttribute('cy', String(y(value)));
+    point.setAttribute('visibility', 'visible');
+  }
+
+  const countLabel = queueHistory.length === 1 ? '1 muestra' : `${queueHistory.length} muestras`;
+  $('#history-count').textContent = countLabel;
+  const waitingLabel = latest.waiting === 1 ? '1 persona esperando' : `${latest.waiting} personas esperando`;
+  const occupiedLabel = latest.occupied === 1 ? '1 plaza ocupada' : `${latest.occupied} plazas ocupadas`;
+  const description = `Historial de ${countLabel}. Ahora hay ${waitingLabel} y ${occupiedLabel} de ${state.config.capacity} disponibles.`;
+  $('#history-description').textContent = description;
+  $('#history-summary').textContent = description;
+}
+
+async function request(path, options = {}) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const url = new URL(path, window.location.origin);
+    if (eventId) url.searchParams.set('event', eventId);
+    const { headers: extraHeaders, ...fetchOptions } = options;
+    const response = await fetch(`${url.pathname}${url.search}`, {
+      ...fetchOptions,
+      headers: { 'content-type': 'application/json', ...extraHeaders },
+      signal: controller.signal,
+    });
+    const body = await response.json();
+    if (!response.ok) {
+      const error = new Error(body.error || 'No se pudo completar la solicitud.');
+      error.status = response.status;
+      throw error;
+    }
+    return body;
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error('La solicitud tardó demasiado. Se conservará tu turno y volveremos a intentarlo.');
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 function setTicket(ticket) {
+  hideNotice('connection');
   currentTicket = ticket;
   ticketId = ticket.id;
   localStorage.setItem(TICKET_KEY, ticket.id);
@@ -42,31 +120,61 @@ function setTicket(ticket) {
     admitted: `¡Ya puedes entrar! Tu permiso caduca a las ${new Date(ticket.permitExpiresAt).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}.`,
     entered: 'Has entrado en la actividad. ¡Que la disfrutes!',
     expired: 'El permiso ha caducado. Puedes volver a solicitar un turno.',
+    cancelled: 'Has salido de la fila. Puedes pedir otro turno cuando quieras.',
   };
   $('#status-message').textContent = messages[ticket.status];
+  renderWaitEstimate(ticket);
   $('#progress-track').hidden = ticket.status !== 'waiting';
   $('#progress-bar').style.width = ticket.position ? `${Math.max(3, 100 / ticket.position)}%` : '3%';
-  joinButton.hidden = !['expired'].includes(ticket.status);
+  joinButton.hidden = !['expired', 'cancelled'].includes(ticket.status);
   enterButton.hidden = ticket.status !== 'admitted';
+  leaveButton.hidden = ticket.status !== 'waiting';
   if (ticket.status === 'expired') localStorage.removeItem(TICKET_KEY);
 }
 
 async function refreshTicket() {
-  if (!ticketId) return;
+  if (!ticketId) return true;
   try {
     setTicket(await request(`/api/tickets/${ticketId}`));
+    return true;
   } catch (error) {
-    $('#status-message').textContent = error.message;
-    localStorage.removeItem(TICKET_KEY);
-    ticketId = null;
+    if (error.status === 404) {
+      hideNotice('connection');
+      localStorage.removeItem(TICKET_KEY);
+      ticketId = null;
+      currentTicket = null;
+      ticketState.hidden = true;
+      $('#empty-state').hidden = false;
+      $('#status-pill').textContent = 'SIN TURNO';
+      joinButton.hidden = false;
+      enterButton.hidden = true;
+      leaveButton.hidden = true;
+      $('#wait-estimate').hidden = true;
+      return true;
+    }
+    if (error.status === 400 || error.status === 403) {
+      $('#status-message').textContent = error.message;
+      showNotice(error.message, 'activity');
+      return false;
+    }
+    $('#status-message').textContent = 'No hay conexión con la sala. Conservamos tu turno y volveremos a intentarlo.';
+    showNotice('No hay conexión con la sala. Conservamos tu turno y volveremos a intentarlo.', 'connection');
+    return false;
   }
 }
 
 async function refreshState() {
   try {
     const state = await request('/api/state');
+    currentState = state;
+    recordQueueHistory(state);
+    hideNotice('connection');
+    hideNotice('activity');
+    delete $('.live').dataset.offline;
+    delete $('.live').dataset.rejected;
     $('#waiting-count').textContent = state.metrics.waiting;
     $('#admitted-count').textContent = state.metrics.admitted;
+    $('#cancelled-count').textContent = state.metrics.cancelled;
     $('#places-count').textContent = `${state.metrics.occupied}/${state.config.capacity}`;
     $('#errors-count').textContent = state.metrics.errors;
     $('#latency-value').textContent = `${state.metrics.averageLatencyMs} ms`;
@@ -76,21 +184,80 @@ async function refreshState() {
       'cloudflare-durable-objects': 'CLOUDFLARE DO',
     };
     $('#storage-mode').textContent = `ARQUITECTURA: ${architectureNames[state.storage] ?? state.storage.toUpperCase()}`;
+    $('#admission-status').textContent = state.config.paused ? 'ADMISIONES PAUSADAS' : 'ADMISIONES ACTIVAS';
+    $('.live').dataset.paused = String(state.config.paused);
+    if (currentTicket) renderWaitEstimate(currentTicket);
     for (const [name, value] of Object.entries(state.config)) {
       const input = $(`[name="${name}"]`);
-      if (input && document.activeElement !== input) input.value = value;
+      if (input && document.activeElement !== input) {
+        if (input.type === 'checkbox') input.checked = Boolean(value);
+        else input.value = value;
+      }
     }
-  } catch {
+    return true;
+  } catch (error) {
     $('#waiting-count').textContent = '…';
+    if (error.status === 400 || error.status === 403) {
+      $('#admission-status').textContent = error.status === 403 ? 'ACTIVIDAD NO PERMITIDA' : 'ID DE ACTIVIDAD NO VÁLIDO';
+      $('.live').dataset.rejected = 'true';
+      delete $('.live').dataset.offline;
+      showNotice(error.message, 'activity');
+    } else {
+      $('#admission-status').textContent = 'SIN CONEXIÓN';
+      $('.live').dataset.offline = 'true';
+      showNotice('No se puede conectar con la sala. Tu turno guardado se conservará mientras recuperamos la conexión.', 'connection');
+    }
+    return false;
   }
+}
+
+async function poll() {
+  const [stateAvailable, ticketAvailable] = await Promise.all([refreshState(), refreshTicket()]);
+  if (stateAvailable && ticketAvailable) pollDelayMs = 1500;
+  else pollDelayMs = Math.min(pollDelayMs * 2, 15_000);
+  setTimeout(poll, pollDelayMs);
+}
+
+function renderWaitEstimate(ticket) {
+  const estimate = $('#wait-estimate');
+  if (ticket.status !== 'waiting') {
+    estimate.hidden = true;
+    return;
+  }
+  estimate.hidden = false;
+  if (!currentState) {
+    estimate.textContent = 'Calculando una orientación de espera…';
+    return;
+  }
+  if (currentState.config.paused) {
+    estimate.textContent = 'La estimación está en pausa junto con las admisiones.';
+    return;
+  }
+  const available = Math.max(0, currentState.config.capacity - currentState.metrics.occupied);
+  if (ticket.position > available) {
+    estimate.textContent = available > 0
+      ? `Quedan ${available} plazas disponibles; tu turno dependerá de que se liberen plazas o aumente el aforo.`
+      : 'El aforo está completo; no hay una espera estimable con las plazas actuales.';
+    return;
+  }
+  const seconds = Math.max(1, Math.ceil(ticket.position / currentState.config.admissionsPerSecond));
+  estimate.textContent = `Estimación orientativa: ${formatDuration(seconds)}. Puede variar con el ritmo de admisión.`;
+}
+
+function formatDuration(seconds) {
+  if (seconds < 60) return `unos ${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = seconds % 60;
+  return remainingSeconds ? `unos ${minutes} min y ${remainingSeconds} s` : `unos ${minutes} min`;
 }
 
 joinButton.addEventListener('click', async () => {
   joinButton.disabled = true;
   try {
     setTicket(await request('/api/join', { method: 'POST', body: JSON.stringify({ clientId }) }));
+    hideNotice();
   } catch (error) {
-    $('#status-message').textContent = error.message;
+    showNotice(error.message, 'entry');
   } finally {
     joinButton.disabled = false;
   }
@@ -108,14 +275,64 @@ enterButton.addEventListener('click', async () => {
   }
 });
 
-$('#settings-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const values = Object.fromEntries(new FormData(event.currentTarget).entries());
+leaveButton.addEventListener('click', async () => {
+  leaveButton.disabled = true;
   try {
-    await request('/api/settings', { method: 'PATCH', body: JSON.stringify(values) });
+    setTicket(await request(`/api/tickets/${ticketId}`, { method: 'DELETE' }));
     await refreshState();
   } catch (error) {
-    window.alert(error.message);
+    $('#status-message').textContent = error.message;
+    await refreshTicket();
+  } finally {
+    leaveButton.disabled = false;
+  }
+});
+
+const settingsForm = $('#settings-form');
+const settingsFeedback = $('#settings-feedback');
+const settingsSubmitButton = settingsForm.querySelector('button[type="submit"]');
+
+function showSettingsFeedback(message, kind) {
+  settingsFeedback.textContent = message;
+  settingsFeedback.dataset.kind = kind;
+  settingsFeedback.hidden = false;
+}
+
+settingsForm.addEventListener('input', () => {
+  settingsFeedback.hidden = true;
+  settingsFeedback.textContent = '';
+  delete settingsFeedback.dataset.kind;
+});
+
+settingsForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (settingsSubmitButton.disabled) return;
+  const formData = new FormData(event.currentTarget);
+  const values = {
+    capacity: Number(formData.get('capacity')),
+    admissionsPerSecond: Number(formData.get('admissionsPerSecond')),
+    permitTtlSeconds: Number(formData.get('permitTtlSeconds')),
+    paused: formData.get('paused') === 'on',
+  };
+  const adminToken = String(formData.get('adminToken') ?? '').trim();
+  if (adminToken) sessionStorage.setItem('sala-espera-admin-token', adminToken);
+  else sessionStorage.removeItem('sala-espera-admin-token');
+  settingsSubmitButton.disabled = true;
+  settingsSubmitButton.textContent = 'Guardando…';
+  showSettingsFeedback('Guardando la configuración…', 'success');
+  try {
+    await request('/api/settings', {
+      method: 'PATCH',
+      headers: adminToken ? { authorization: `Bearer ${adminToken}` } : {},
+      body: JSON.stringify(values),
+    });
+    showSettingsFeedback('Configuración guardada.', 'success');
+    await refreshState();
+  } catch (error) {
+    showSettingsFeedback(`No se pudo guardar: ${error.message}`, 'error');
+  } finally {
+    settingsSubmitButton.disabled = false;
+    settingsSubmitButton.textContent = 'Guardar límites';
   }
 });
 
@@ -123,7 +340,5 @@ if (ticketId) {
   $('#status-pill').textContent = 'RECUPERANDO';
   $('#empty-state').hidden = true;
   ticketState.hidden = false;
-  refreshTicket();
 }
-refreshState();
-setInterval(() => { refreshState(); refreshTicket(); }, 1500);
+poll();

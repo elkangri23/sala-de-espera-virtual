@@ -3,15 +3,22 @@ import { stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { MemoryStore } from './store-memory.js';
 
 const root = fileURLToPath(new URL('../public/', import.meta.url));
 const port = positiveInt(process.env.PORT, 3000);
+const storageMode = process.env.STORAGE ?? 'memory';
+const defaultEventId = process.env.EVENT_ID ?? 'demo';
+const adminToken = process.env.ADMIN_TOKEN?.trim() || null;
+const allowedEventRules = process.env.ALLOWED_EVENT_IDS === undefined
+  ? null
+  : process.env.ALLOWED_EVENT_IDS.split(',').map((rule) => rule.trim()).filter(Boolean);
 const defaultConfig = {
   capacity: positiveInt(process.env.CAPACITY, 10),
   admissionsPerSecond: positiveInt(process.env.ADMISSIONS_PER_SECOND, 2),
   permitTtlSeconds: positiveInt(process.env.PERMIT_TTL_SECONDS, 30),
+  paused: false,
 };
 
 function positiveInt(value, fallback) {
@@ -19,14 +26,32 @@ function positiveInt(value, fallback) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-class ClientInputError extends Error {}
+function hasValidAdminToken(request) {
+  if (!adminToken) return true;
+  const authorization = request.headers.authorization;
+  const supplied = typeof authorization === 'string' ? authorization.match(/^Bearer (.+)$/)?.[1] : null;
+  if (!supplied) return false;
+  const expectedBytes = Buffer.from(adminToken);
+  const suppliedBytes = Buffer.from(supplied);
+  return expectedBytes.length === suppliedBytes.length && timingSafeEqual(expectedBytes, suppliedBytes);
+}
 
-async function createStore() {
-  const storage = process.env.STORAGE ?? 'memory';
-  if (storage === 'memory') return new MemoryStore(defaultConfig);
-  if (storage !== 'redis') throw new Error('STORAGE debe ser memory o redis.');
-  const eventId = process.env.EVENT_ID ?? 'demo';
-  if (!/^[a-zA-Z0-9._-]{1,64}$/.test(eventId)) throw new Error('EVENT_ID solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).');
+class ClientInputError extends Error {}
+class EventNotAllowedError extends Error {}
+
+function eventIsAllowed(eventId) {
+  if (allowedEventRules === null || eventId === defaultEventId) return true;
+  return allowedEventRules.some((rule) => rule.endsWith('*')
+    ? eventId.startsWith(rule.slice(0, -1))
+    : eventId === rule);
+}
+
+async function createStore(eventId) {
+  if (!/^[a-zA-Z0-9._-]{1,64}$/.test(eventId)) {
+    throw new ClientInputError('event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).');
+  }
+  if (storageMode === 'memory') return new MemoryStore(defaultConfig);
+  if (storageMode !== 'redis') throw new Error('STORAGE debe ser memory o redis.');
   const { RedisStore } = await import('./store-redis.js');
   return new RedisStore({ url: process.env.REDIS_URL ?? 'redis://127.0.0.1:6380', eventId, defaultConfig });
 }
@@ -69,25 +94,50 @@ async function serveStatic(pathname, response) {
 }
 
 async function start() {
-  const store = await createStore();
-  await store.connect();
-  let admissionRunning = false;
-  const admissionTimer = setInterval(async () => {
-    if (admissionRunning) return;
-    admissionRunning = true;
-    try {
-      await store.processAdmissions(Date.now());
-    } catch (error) {
-      console.error('No se pudo procesar la cola:', error.message);
-    } finally {
-      admissionRunning = false;
+  const stores = new Set();
+  const storesByEvent = new Map();
+  const storeForEvent = (eventId) => {
+    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(eventId)) {
+      throw new ClientInputError('event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).');
+    }
+    if (!eventIsAllowed(eventId)) {
+      throw new EventNotAllowedError('Esta actividad no está permitida por ALLOWED_EVENT_IDS.');
+    }
+    let pending = storesByEvent.get(eventId);
+    if (!pending) {
+      pending = (async () => {
+        const store = await createStore(eventId);
+        await store.connect();
+        stores.add(store);
+        return store;
+      })();
+      storesByEvent.set(eventId, pending);
+      pending.catch(() => {
+        if (storesByEvent.get(eventId) === pending) storesByEvent.delete(eventId);
+      });
+    }
+    return pending;
+  };
+
+  await storeForEvent(defaultEventId);
+  const admissionRunning = new WeakSet();
+  const admissionTimer = setInterval(() => {
+    const now = Date.now();
+    for (const store of stores) {
+      if (admissionRunning.has(store)) continue;
+      admissionRunning.add(store);
+      Promise.resolve()
+        .then(() => store.processAdmissions(now))
+        .catch((error) => console.error('No se pudo procesar una cola:', error.message))
+        .finally(() => admissionRunning.delete(store));
     }
   }, 1000);
   admissionTimer.unref();
 
   const server = createServer(async (request, response) => {
     const startedAt = performance.now();
-    const pathname = new URL(request.url, 'http://localhost').pathname;
+    const url = new URL(request.url, 'http://localhost');
+    const pathname = url.pathname;
     if (!pathname.startsWith('/api/')) {
       await serveStatic(pathname, response);
       return;
@@ -100,7 +150,9 @@ async function start() {
       response.end(JSON.stringify(value));
     };
 
+    let store;
     try {
+      store = await storeForEvent(url.searchParams.get('event') || defaultEventId);
       if (request.method === 'GET' && pathname === '/api/state') {
         sendJson(200, await store.getState(Date.now()));
       } else if (request.method === 'POST' && pathname === '/api/join') {
@@ -123,7 +175,17 @@ async function start() {
           error: 'El turno todavía no está admitido o el permiso ha caducado.',
           ticket: await store.getTicket(id, Date.now()),
         });
+      } else if (request.method === 'DELETE' && /^\/api\/tickets\/[^/]+$/.test(pathname)) {
+        const id = pathname.split('/').at(-1);
+        const result = await store.cancel(id, Date.now());
+        if (result.status === 'not_found') sendJson(404, { error: 'No existe ese turno.' });
+        else if (result.status === 'conflict') sendJson(409, { error: 'Solo se puede salir de la fila antes de la admisión.', ticket: result.ticket });
+        else sendJson(200, result.ticket);
       } else if (request.method === 'PATCH' && pathname === '/api/settings') {
+        if (!hasValidAdminToken(request)) {
+          sendJson(401, { error: 'Se requiere un token de operador válido para cambiar la configuración.' });
+          return;
+        }
         const body = await readJson(request);
         const values = {};
         for (const key of ['capacity', 'admissionsPerSecond', 'permitTtlSeconds']) {
@@ -136,6 +198,13 @@ async function start() {
             values[key] = value;
           }
         }
+        if (body.paused !== undefined) {
+          if (typeof body.paused !== 'boolean') {
+            sendJson(400, { error: 'paused debe ser true o false.' });
+            return;
+          }
+          values.paused = body.paused;
+        }
         sendJson(200, await store.updateSettings(values));
       } else if (request.method === 'GET' && pathname === '/api/health') {
         sendJson(200, await store.health());
@@ -145,17 +214,20 @@ async function start() {
     } catch (error) {
       if (!response.headersSent) {
         const clientError = error instanceof ClientInputError;
-        if (!clientError) console.error('Error en la API:', error.message);
-        sendJson(clientError ? 400 : 503, {
+        const forbiddenEvent = error instanceof EventNotAllowedError;
+        if (!clientError && !forbiddenEvent) console.error('Error en la API:', error.message);
+        sendJson(forbiddenEvent ? 403 : clientError ? 400 : 503, {
           error: clientError ? error.message : 'El servicio no está disponible temporalmente.',
         });
       }
       else response.destroy(error);
     } finally {
-      try {
-        await store.recordRequest(responseStatus, performance.now() - startedAt);
-      } catch (error) {
-        console.error('No se pudo guardar la métrica:', error.message);
+      if (store) {
+        try {
+          await store.recordRequest(responseStatus, performance.now() - startedAt);
+        } catch (error) {
+          console.error('No se pudo guardar la métrica:', error.message);
+        }
       }
     }
   });
@@ -163,7 +235,7 @@ async function start() {
   const close = async () => {
     clearInterval(admissionTimer);
     server.close(async () => {
-      await store.close();
+      await Promise.all([...stores].map((store) => store.close()));
       process.exit(0);
     });
   };

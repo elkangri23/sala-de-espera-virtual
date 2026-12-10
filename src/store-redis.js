@@ -1,5 +1,8 @@
 import { createClient } from 'redis';
 
+const TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const TERMINAL_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+
 const EXPIRE_PERMITS = `
 local now = tonumber(ARGV[1])
 local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
@@ -26,7 +29,7 @@ if existing then
   local raw = redis.call('HGET', KEYS[1], existing)
   if raw then
     local ticket = cjson.decode(raw)
-    if ticket.status ~= 'expired' then return raw end
+    if ticket.status ~= 'expired' and ticket.status ~= 'cancelled' then return raw end
   end
 end
 local sequence = redis.call('INCR', KEYS[3])
@@ -41,6 +44,24 @@ redis.call('ZADD', KEYS[4], sequence, ticket.id)
 redis.call('HINCRBY', KEYS[5], 'waiting', 1)
 redis.call('HINCRBY', KEYS[5], 'total', 1)
 return raw
+`;
+
+const CANCEL_TICKET = `
+local raw = redis.call('HGET', KEYS[1], ARGV[1])
+if not raw then return {'not_found', ''} end
+local ticket = cjson.decode(raw)
+if ticket.status == 'waiting' then
+  ticket.status = 'cancelled'
+  ticket.updatedAt = tonumber(ARGV[2])
+  raw = cjson.encode(ticket)
+  redis.call('HSET', KEYS[1], ARGV[1], raw)
+  redis.call('ZREM', KEYS[2], ARGV[1])
+  redis.call('HINCRBY', KEYS[3], 'waiting', -1)
+  redis.call('HINCRBY', KEYS[3], 'cancelled', 1)
+elseif ticket.status ~= 'cancelled' and ticket.status ~= 'expired' then
+  return {'conflict', raw}
+end
+return {ticket.status, raw}
 `;
 
 const ADMIT_WAITING = `
@@ -60,6 +81,7 @@ for _, id in ipairs(expired) do
   end
   redis.call('ZREM', KEYS[3], id)
 end
+if redis.call('HGET', KEYS[5], 'paused') == 'true' then return 0 end
 local capacity = tonumber(redis.call('HGET', KEYS[5], 'capacity') or '10')
 local rate = tonumber(redis.call('HGET', KEYS[5], 'admissionsPerSecond') or '2')
 local ttl = tonumber(redis.call('HGET', KEYS[5], 'permitTtlSeconds') or '30')
@@ -70,7 +92,8 @@ if savedWindow ~= window then
   redis.call('SET', KEYS[8], 0, 'EX', 2)
 end
 local admittedThisSecond = tonumber(redis.call('GET', KEYS[8]) or '0')
-local occupied = redis.call('ZCARD', KEYS[3]) + redis.call('ZCARD', KEYS[4])
+local entered = tonumber(redis.call('HGET', KEYS[6], 'entered') or '0')
+local occupied = redis.call('ZCARD', KEYS[3]) + entered
 local count = math.min(math.max(0, capacity - occupied), math.max(0, rate - admittedThisSecond), redis.call('ZCARD', KEYS[2]))
 if count <= 0 then return 0 end
 local ids = redis.call('ZRANGE', KEYS[2], 0, count - 1)
@@ -130,6 +153,29 @@ end
 return {ticket.status, raw}
 `;
 
+const CLEAN_TERMINAL_TICKETS = `
+local cursor = redis.call('GET', KEYS[6]) or '0'
+local result = redis.call('HSCAN', KEYS[1], cursor, 'COUNT', 500)
+local nextCursor = result[1]
+local entries = result[2]
+local removed = 0
+local cutoff = tonumber(ARGV[1])
+for index = 1, #entries, 2 do
+  local id = entries[index]
+  local ticket = cjson.decode(entries[index + 1])
+  if (ticket.status == 'entered' or ticket.status == 'expired' or ticket.status == 'cancelled') and tonumber(ticket.updatedAt) <= cutoff then
+    if redis.call('HGET', KEYS[2], ticket.clientId) == id then redis.call('HDEL', KEYS[2], ticket.clientId) end
+    redis.call('HDEL', KEYS[1], id)
+    redis.call('ZREM', KEYS[3], id)
+    redis.call('ZREM', KEYS[4], id)
+    redis.call('ZREM', KEYS[5], id)
+    removed = removed + 1
+  end
+end
+redis.call('SET', KEYS[6], nextCursor)
+return {nextCursor, removed}
+`;
+
 export class RedisStore {
   constructor({ url, eventId, defaultConfig }) {
     this.client = createClient({ url });
@@ -146,8 +192,10 @@ export class RedisStore {
       metrics: `${this.prefix}:metrics`,
       rateWindow: `${this.prefix}:rate-window`,
       rateCount: `${this.prefix}:rate-count`,
+      cleanupCursor: `${this.prefix}:cleanup-cursor`,
     };
     this.defaultConfig = defaultConfig;
+    this.nextTerminalCleanupAt = 0;
   }
 
   async connect() {
@@ -155,7 +203,7 @@ export class RedisStore {
     for (const [key, value] of Object.entries(this.defaultConfig)) {
       await this.client.hSetNX(this.keys.config, key, String(value));
     }
-    for (const key of ['waiting', 'admitted', 'entered', 'expired', 'total', 'requests', 'errors', 'latencyTotalMs']) {
+    for (const key of ['waiting', 'admitted', 'entered', 'expired', 'cancelled', 'total', 'requests', 'errors', 'latencyTotalMs']) {
       await this.client.hSetNX(this.keys.metrics, key, '0');
     }
   }
@@ -206,16 +254,36 @@ export class RedisStore {
     return { status, ticket: publicTicket(JSON.parse(raw), null) };
   }
 
+  async cancel(id, now) {
+    await this.expirePermits(now);
+    const [status, raw] = await this.client.eval(CANCEL_TICKET, {
+      keys: [this.keys.tickets, this.keys.waiting, this.keys.metrics],
+      arguments: [id, String(now)],
+    });
+    if (status === 'not_found') return { status };
+    return { status, ticket: publicTicket(JSON.parse(raw), null) };
+  }
+
   async updateSettings(values) {
-    if (Object.keys(values).length) await this.client.hSet(this.keys.config, values);
+    if (Object.keys(values).length) {
+      await this.client.hSet(this.keys.config, Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)])));
+    }
     return this.getState(Date.now());
   }
 
   async processAdmissions(now) {
-    return this.client.eval(ADMIT_WAITING, {
+    const admitted = await this.client.eval(ADMIT_WAITING, {
       keys: [this.keys.tickets, this.keys.waiting, this.keys.permits, this.keys.entered, this.keys.config, this.keys.metrics, this.keys.rateWindow, this.keys.rateCount],
       arguments: [String(now)],
     });
+    if (now >= this.nextTerminalCleanupAt) {
+      const [cursor] = await this.client.eval(CLEAN_TERMINAL_TICKETS, {
+        keys: [this.keys.tickets, this.keys.clients, this.keys.waiting, this.keys.permits, this.keys.entered, this.keys.cleanupCursor],
+        arguments: [String(now - TERMINAL_RETENTION_MS)],
+      });
+      this.nextTerminalCleanupAt = now + (String(cursor) === '0' ? TERMINAL_CLEANUP_INTERVAL_MS : 1000);
+    }
+    return admitted;
   }
 
   async getState(now) {
@@ -224,7 +292,7 @@ export class RedisStore {
       this.client.hGetAll(this.keys.config),
       this.client.zCard(this.keys.waiting),
       this.client.zCard(this.keys.permits),
-      this.client.zCard(this.keys.entered),
+      this.client.hGet(this.keys.metrics, 'entered'),
       this.client.hGet(this.keys.metrics, 'expired'),
       this.client.hGet(this.keys.metrics, 'total'),
       this.client.hGet(this.keys.metrics, 'requests'),
@@ -235,14 +303,15 @@ export class RedisStore {
     const raws = queuedIds.length ? await this.client.hmGet(this.keys.tickets, queuedIds) : [];
     return {
       storage: 'redis',
-      config: Object.fromEntries(Object.entries(config).map(([key, value]) => [key, Number(value)])),
+      config: Object.fromEntries(Object.entries(config).map(([key, value]) => [key, key === 'paused' ? value === 'true' : Number(value)])),
       metrics: {
         waiting: waitingCount,
         admitted,
-        entered,
+        entered: Number(entered ?? 0),
         expired: Number(expired ?? 0),
+        cancelled: Number(await this.client.hGet(this.keys.metrics, 'cancelled') ?? 0),
         total: Number(total ?? 0),
-        occupied: admitted + entered,
+        occupied: admitted + Number(entered ?? 0),
         requests: Number(requests ?? 0),
         errors: Number(errors ?? 0),
         averageLatencyMs: Number(requests) ? Math.round(Number(latencyTotalMs) / Number(requests)) : 0,

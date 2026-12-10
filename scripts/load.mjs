@@ -17,7 +17,9 @@ async function request(path, { method = 'GET', body } = {}) {
   let payload;
   let transportError = null;
   try {
-    response = await fetch(new URL(path, options.url), {
+    const url = new URL(path, options.url);
+    if (options.eventId) url.searchParams.set('event', options.eventId);
+    response = await fetch(url, {
       method,
       headers: body === undefined ? undefined : { 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -102,6 +104,7 @@ const elapsedSeconds = Math.max((performance.now() - runStartedAt) / 1000, 0.001
 const report = {
   scenario: {
     url: options.url,
+    eventId: options.eventId,
     virtualUsers: options.users,
     concurrency: options.concurrency,
     statusPollsPerUser: options.polls,
@@ -148,26 +151,30 @@ if (report.requests.failed > 0 || !report.checks.idempotencyPassed) process.exit
 function parseArgs(args) {
   const config = {
     url: process.env.BASE_URL ?? 'http://localhost:3000',
+    eventId: null,
     users: 50,
     concurrency: 10,
     polls: 2,
     pauseMs: 1000,
   };
-  const mapping = { '--url': 'url', '--users': 'users', '--concurrency': 'concurrency', '--polls': 'polls', '--pause-ms': 'pauseMs' };
+  const mapping = { '--url': 'url', '--event': 'eventId', '--users': 'users', '--concurrency': 'concurrency', '--polls': 'polls', '--pause-ms': 'pauseMs' };
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === '--help' || args[index] === '-h') {
-      console.log('Uso: npm run load -- [--url URL] [--users N] [--concurrency N] [--polls N] [--pause-ms N]');
+      console.log('Uso: npm run load -- [--url URL] [--event ID] [--users N] [--concurrency N] [--polls N] [--pause-ms N]');
       process.exit(0);
     }
     const key = mapping[args[index]];
     if (!key || args[index + 1] === undefined) throw new Error(`Opción desconocida o sin valor: ${args[index]}`);
     const value = args[++index];
-    config[key] = key === 'url' ? value : Number(value);
+    config[key] = ['url', 'eventId'].includes(key) ? value : Number(value);
   }
   if (!Number.isInteger(config.users) || config.users < 1 || config.users > 10_000) throw new Error('--users debe estar entre 1 y 10000.');
   if (!Number.isInteger(config.concurrency) || config.concurrency < 1 || config.concurrency > 500) throw new Error('--concurrency debe estar entre 1 y 500.');
   if (!Number.isInteger(config.polls) || config.polls < 1 || config.polls > 100) throw new Error('--polls debe estar entre 1 y 100.');
   if (!Number.isInteger(config.pauseMs) || config.pauseMs < 0 || config.pauseMs > 60_000) throw new Error('--pause-ms debe estar entre 0 y 60000.');
+  if (config.eventId !== null && !/^[a-zA-Z0-9._-]{1,64}$/.test(config.eventId)) {
+    throw new Error('--event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).');
+  }
   try {
     const parsedUrl = new URL(config.url);
     if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error();

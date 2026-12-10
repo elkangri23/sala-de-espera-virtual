@@ -14,17 +14,19 @@
           <span class="brand-mark" aria-hidden="true">↗</span>
           <span>turno<span class="brand-light">.demo</span></span>
         </a>
-        <span class="live"><span class="live-dot"></span> SISTEMA ACTIVO</span>
+        <span class="live"><span class="live-dot"></span><span id="admission-status">ADMISIONES ACTIVAS</span></span>
       </header>
 
       <section class="intro" aria-labelledby="page-title">
         <p class="eyebrow">ACCESO A LA ACTIVIDAD</p>
+        <p id="event-indicator" class="event-indicator"></p>
         <h1 id="page-title">Un momento.<br /><span>Tu turno llegará.</span></h1>
         <p class="intro-copy">Estamos dejando pasar a las personas poco a poco para que todo funcione bien. Conserva esta página abierta.</p>
       </section>
 
-      <section class="queue-card" aria-live="polite">
+      <section class="queue-card">
         <div class="card-head"><span class="card-label">TU ESTADO</span><span id="status-pill" class="status-pill">SIN TURNO</span></div>
+        <p id="app-notice" class="app-notice" role="alert" hidden></p>
         <div id="empty-state" class="empty-state">
           <div class="ticket-icon" aria-hidden="true">01</div>
           <div><h2>¿Listo para entrar?</h2><p>Únete a la fila y te avisaremos cuando haya sitio.</p></div>
@@ -32,9 +34,11 @@
         <div id="ticket-state" class="ticket-state" hidden>
           <p class="position-caption">TU POSICIÓN EN LA FILA</p>
           <div id="position" class="position">—</div>
-          <p id="status-message" class="status-message">Buscando tu turno…</p>
+          <p id="status-message" class="status-message" role="status" aria-live="polite" aria-atomic="true">Buscando tu turno…</p>
+          <p id="wait-estimate" class="wait-estimate" hidden></p>
           <div id="progress-track" class="progress-track"><span id="progress-bar"></span></div>
           <button id="enter-button" class="button button-primary" hidden>Entrar en la actividad <span aria-hidden="true">→</span></button>
+          <button id="leave-button" class="button button-cancel" hidden>Salir de la fila</button>
         </div>
         <button id="join-button" class="button button-primary">Obtener mi turno <span aria-hidden="true">→</span></button>
         <p class="privacy-note">Tu turno se conserva si recargas esta página.</p>
@@ -43,9 +47,31 @@
       <section class="stats" aria-label="Estado de la sala">
         <div class="stat"><span class="stat-value" id="waiting-count">—</span><span class="stat-label">ESPERANDO</span></div>
         <div class="stat"><span class="stat-value" id="admitted-count">—</span><span class="stat-label">ADMITIDOS</span></div>
+        <div class="stat"><span class="stat-value" id="cancelled-count">—</span><span class="stat-label">SALIERON</span></div>
         <div class="stat"><span class="stat-value" id="places-count">—</span><span class="stat-label">PLAZAS OCUPADAS</span></div>
         <div class="stat"><span class="stat-value" id="errors-count">—</span><span class="stat-label">ERRORES</span></div>
         <div class="stat"><span class="stat-value" id="latency-value">—</span><span class="stat-label">LATENCIA MEDIA</span></div>
+      </section>
+
+      <section class="queue-history" aria-labelledby="queue-history-title">
+        <div class="history-head">
+          <div><p class="eyebrow">ÚLTIMOS DATOS</p><h2 id="queue-history-title">Actividad de la cola</h2></div>
+          <span id="history-count" class="history-count">0 muestras</span>
+        </div>
+        <svg id="queue-history-chart" class="history-chart" viewBox="0 0 360 120" role="img" aria-labelledby="queue-history-title" aria-describedby="history-description">
+          <desc id="history-description">Aún no hay lecturas de la cola.</desc>
+          <line class="chart-grid" x1="6" y1="12" x2="354" y2="12" />
+          <line class="chart-grid" x1="6" y1="60" x2="354" y2="60" />
+          <line class="chart-grid" x1="6" y1="108" x2="354" y2="108" />
+          <text id="history-max-label" class="chart-axis-label" x="8" y="10">0</text>
+          <polyline id="waiting-history-line" class="history-line history-waiting" points="" />
+          <polyline id="occupied-history-line" class="history-line history-occupied" points="" />
+          <circle id="waiting-history-point" class="history-point history-waiting" cx="354" cy="108" r="3" visibility="hidden" />
+          <circle id="occupied-history-point" class="history-point history-occupied" cx="354" cy="108" r="3" visibility="hidden" />
+          <text class="chart-axis-label" x="8" y="117">0</text>
+        </svg>
+        <div class="history-legend" aria-hidden="true"><span><i class="legend-waiting"></i>ESPERANDO</span><span><i class="legend-occupied"></i>PLAZAS OCUPADAS</span></div>
+        <p id="history-summary" class="history-summary">El gráfico mostrará hasta 60 lecturas mientras esta página permanezca abierta.</p>
       </section>
 
       <details class="settings">
@@ -54,7 +80,10 @@
           <label>Aforo <input type="number" name="capacity" min="1" max="10000" required /></label>
           <label>Admisiones por segundo <input type="number" name="admissionsPerSecond" min="1" max="10000" required /></label>
           <label>Vigencia del permiso (segundos) <input type="number" name="permitTtlSeconds" min="1" max="10000" required /></label>
+          <label class="toggle-setting"><input type="checkbox" name="paused" /> Pausar nuevas admisiones</label>
+          <label>Token de operador (si está configurado) <input type="password" name="adminToken" autocomplete="current-password" /></label>
           <button class="button button-secondary" type="submit">Guardar límites</button>
+          <p id="settings-feedback" class="settings-feedback" role="status" aria-live="polite" aria-atomic="true" hidden></p>
         </form>
       </details>
 

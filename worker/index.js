@@ -4,11 +4,16 @@ const DEFAULTS = {
   capacity: 10,
   admissionsPerSecond: 2,
   permitTtlSeconds: 30,
+  paused: false,
 };
+const TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const TERMINAL_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+const TERMINAL_CLEANUP_BATCH_SIZE = 500;
 const CONFIG_ENV = {
   capacity: 'CAPACITY',
   admissionsPerSecond: 'ADMISSIONS_PER_SECOND',
   permitTtlSeconds: 'PERMIT_TTL_SECONDS',
+  paused: 'PAUSED',
 };
 
 class ClientInputError extends Error {}
@@ -18,9 +23,19 @@ export default {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
 
-    const eventId = env.EVENT_ID || 'demo';
+    if (request.method === 'PATCH' && url.pathname === '/api/settings' && !hasValidAdminToken(request, env.ADMIN_TOKEN)) {
+      return Response.json(
+        { error: 'Se requiere un token de operador válido para cambiar la configuración.' },
+        { status: 401, headers: { 'cache-control': 'no-store' } },
+      );
+    }
+
+    const eventId = url.searchParams.get('event') || env.EVENT_ID || 'demo';
     if (!/^[a-zA-Z0-9._-]{1,64}$/.test(eventId)) {
-      return Response.json({ error: 'EVENT_ID no es válido.' }, { status: 500 });
+      return Response.json({ error: 'event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).' }, { status: 400 });
+    }
+    if (!eventIsAllowed(eventId, env)) {
+      return Response.json({ error: 'Esta actividad no está permitida por ALLOWED_EVENT_IDS.' }, { status: 403 });
     }
     const id = env.QUEUE.idFromName(eventId);
     return env.QUEUE.get(id).fetch(request);
@@ -30,6 +45,7 @@ export default {
 export class QueueDurableObject extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.nextTerminalCleanupAt = 0;
     this.ready = ctx.blockConcurrencyWhile(async () => {
       const sql = ctx.storage.sql;
       sql.exec(`CREATE TABLE IF NOT EXISTS tickets (
@@ -45,15 +61,27 @@ export class QueueDurableObject extends DurableObject {
       )`);
       sql.exec('CREATE INDEX IF NOT EXISTS tickets_waiting_fifo ON tickets(status, sequence)');
       sql.exec('CREATE INDEX IF NOT EXISTS tickets_permit_expiry ON tickets(status, permit_expires_at)');
+      sql.exec('CREATE INDEX IF NOT EXISTS tickets_terminal_retention ON tickets(status, updated_at)');
       sql.exec('CREATE TABLE IF NOT EXISTS clients (client_id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL)');
       sql.exec('CREATE TABLE IF NOT EXISTS config (name TEXT PRIMARY KEY, value INTEGER NOT NULL)');
       sql.exec('CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value REAL NOT NULL)');
+      sql.exec('CREATE TABLE IF NOT EXISTS metadata (name TEXT PRIMARY KEY, value INTEGER NOT NULL)');
       for (const [name, fallback] of Object.entries(DEFAULTS)) {
-        const value = positiveInt(env[CONFIG_ENV[name]] ?? fallback, fallback);
+        const value = name === 'paused'
+          ? booleanValue(env[CONFIG_ENV[name]], fallback) ? 1 : 0
+          : positiveInt(env[CONFIG_ENV[name]] ?? fallback, fallback);
         sql.exec('INSERT OR IGNORE INTO config (name, value) VALUES (?, ?)', name, value);
       }
-      for (const name of ['requests', 'errors', 'latency_total_ms', 'total', 'expired', 'admission_window', 'admission_count']) {
+      for (const name of ['requests', 'errors', 'latency_total_ms', 'total', 'entered', 'expired', 'cancelled', 'admission_window', 'admission_count']) {
         sql.exec('INSERT OR IGNORE INTO counters (name, value) VALUES (?, 0)', name);
+      }
+      const enteredCountInitialized = sql.exec(
+        `SELECT value FROM metadata WHERE name = 'entered_count_initialized'`,
+      ).toArray()[0];
+      if (!enteredCountInitialized) {
+        const entered = sql.exec(`SELECT COUNT(*) AS count FROM tickets WHERE status = 'entered'`).one().count;
+        sql.exec(`UPDATE counters SET value = ? WHERE name = 'entered'`, entered);
+        sql.exec(`INSERT INTO metadata (name, value) VALUES ('entered_count_initialized', 1)`);
       }
     });
   }
@@ -70,6 +98,7 @@ export class QueueDurableObject extends DurableObject {
     };
 
     try {
+      await this.pruneTerminalTickets(Date.now());
       if (request.method === 'GET' && path === '/api/health') {
         return sendJson(200, { status: 'ok', storage: 'cloudflare-durable-objects' });
       }
@@ -97,11 +126,27 @@ export class QueueDurableObject extends DurableObject {
           ticket: await this.getTicket(id, Date.now()),
         });
       }
+      if (request.method === 'DELETE' && /^\/api\/tickets\/[^/]+$/.test(path)) {
+        const id = path.split('/').at(-1);
+        const result = await this.cancel(id, Date.now());
+        if (result.status === 'not_found') return sendJson(404, { error: 'No existe ese turno.' });
+        if (result.status === 'conflict') {
+          return sendJson(409, { error: 'Solo se puede salir de la fila antes de la admisión.', ticket: result.ticket });
+        }
+        return sendJson(200, result.ticket);
+      }
       if (request.method === 'PATCH' && path === '/api/settings') {
         const body = await readJson(request);
         const values = {};
         for (const name of Object.keys(DEFAULTS)) {
           if (body[name] === undefined) continue;
+          if (name === 'paused') {
+            if (typeof body[name] !== 'boolean') {
+              return sendJson(400, { error: 'paused debe ser true o false.' });
+            }
+            values[name] = body[name] ? 1 : 0;
+            continue;
+          }
           const value = Number(body[name]);
           if (!Number.isInteger(value) || value < 1 || value > 10_000) {
             return sendJson(400, { error: `${name} debe ser un entero entre 1 y 10000.` });
@@ -131,7 +176,7 @@ export class QueueDurableObject extends DurableObject {
     const existing = this.ctx.storage.sql.exec(
       `SELECT t.* FROM clients c JOIN tickets t ON t.id = c.ticket_id WHERE c.client_id = ?`, clientId,
     ).toArray()[0];
-    if (existing && existing.status !== 'expired') {
+    if (existing && existing.status !== 'expired' && existing.status !== 'cancelled') {
       await this.scheduleNext(now);
       return this.publicTicket(existing);
     }
@@ -166,8 +211,30 @@ export class QueueDurableObject extends DurableObject {
         `UPDATE tickets SET status = 'entered', entered_at = ?, updated_at = ?, permit_expires_at = NULL WHERE id = ?`,
         now, now, id,
       );
+      this.increment('entered', 1);
       const entered = this.ctx.storage.sql.exec('SELECT * FROM tickets WHERE id = ?', id).one();
       return { status: 'entered', ticket: this.publicTicket(entered) };
+    }
+    return { status: row.status, ticket: this.publicTicket(row) };
+  }
+
+  async cancel(id, now) {
+    this.expirePermits(now);
+    const sql = this.ctx.storage.sql;
+    const row = sql.exec('SELECT * FROM tickets WHERE id = ?', id).toArray()[0];
+    if (!row) return { status: 'not_found' };
+    if (row.status === 'waiting') {
+      sql.exec(
+        `UPDATE tickets SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'waiting'`,
+        now, id,
+      );
+      this.increment('cancelled', 1);
+      const ticket = sql.exec('SELECT * FROM tickets WHERE id = ?', id).one();
+      await this.scheduleNext(now);
+      return { status: 'cancelled', ticket: this.publicTicket(ticket) };
+    }
+    if (row.status !== 'cancelled' && row.status !== 'expired') {
+      return { status: 'conflict', ticket: this.publicTicket(row) };
     }
     return { status: row.status, ticket: this.publicTicket(row) };
   }
@@ -176,11 +243,11 @@ export class QueueDurableObject extends DurableObject {
     this.expirePermits(now);
     const sql = this.ctx.storage.sql;
     const configRows = sql.exec('SELECT name, value FROM config').toArray();
-    const config = Object.fromEntries(configRows.map((row) => [row.name, row.value]));
+    const config = Object.fromEntries(configRows.map((row) => [row.name, row.name === 'paused' ? Boolean(row.value) : row.value]));
     const count = (status) => sql.exec('SELECT COUNT(*) AS count FROM tickets WHERE status = ?', status).one().count;
     const waiting = count('waiting');
     const admitted = count('admitted');
-    const entered = count('entered');
+    const entered = this.counter('entered');
     const queue = sql.exec(
       `SELECT id, created_at FROM tickets WHERE status = 'waiting' ORDER BY sequence LIMIT 20`,
     ).toArray().map((row, index) => ({ id: row.id, position: index + 1, joinedAt: row.created_at }));
@@ -193,6 +260,7 @@ export class QueueDurableObject extends DurableObject {
         admitted,
         entered,
         expired: this.counter('expired'),
+        cancelled: this.counter('cancelled'),
         total: this.counter('total'),
         occupied: admitted + entered,
         requests,
@@ -217,19 +285,49 @@ export class QueueDurableObject extends DurableObject {
     }
   }
 
+  async pruneTerminalTickets(now) {
+    if (now < this.nextTerminalCleanupAt) return;
+    const sql = this.ctx.storage.sql;
+    const cutoff = now - TERMINAL_RETENTION_MS;
+    const candidates = sql.exec(
+      `SELECT id FROM tickets WHERE status IN ('entered', 'expired', 'cancelled') AND updated_at <= ?
+       ORDER BY updated_at LIMIT ?`,
+      cutoff, TERMINAL_CLEANUP_BATCH_SIZE + 1,
+    ).toArray();
+    if (candidates.length === 0) {
+      this.nextTerminalCleanupAt = now + TERMINAL_CLEANUP_INTERVAL_MS;
+      return;
+    }
+    sql.exec(
+      `DELETE FROM clients WHERE ticket_id IN (
+         SELECT id FROM tickets WHERE status IN ('entered', 'expired', 'cancelled') AND updated_at <= ?
+         ORDER BY updated_at LIMIT ?
+       )`,
+      cutoff, TERMINAL_CLEANUP_BATCH_SIZE,
+    );
+    sql.exec(
+      `DELETE FROM tickets WHERE id IN (
+         SELECT id FROM tickets WHERE status IN ('entered', 'expired', 'cancelled') AND updated_at <= ?
+         ORDER BY updated_at LIMIT ?
+       )`,
+      cutoff, TERMINAL_CLEANUP_BATCH_SIZE,
+    );
+    this.nextTerminalCleanupAt = now + (candidates.length > TERMINAL_CLEANUP_BATCH_SIZE ? 1000 : TERMINAL_CLEANUP_INTERVAL_MS);
+  }
+
   admitWaiting(now) {
     this.expirePermits(now);
     const sql = this.ctx.storage.sql;
-    const config = Object.fromEntries(sql.exec('SELECT name, value FROM config').toArray().map((row) => [row.name, row.value]));
+    const config = Object.fromEntries(sql.exec('SELECT name, value FROM config').toArray().map((row) => [row.name, row.name === 'paused' ? Boolean(row.value) : row.value]));
+    if (config.paused) return 0;
     const window = Math.floor(now / 1000);
     if (this.counter('admission_window') !== window) {
       sql.exec(`UPDATE counters SET value = ? WHERE name = 'admission_window'`, window);
       sql.exec(`UPDATE counters SET value = 0 WHERE name = 'admission_count'`);
     }
     const rateRoom = Math.max(0, config.admissionsPerSecond - this.counter('admission_count'));
-    const occupied = sql.exec(
-      `SELECT COUNT(*) AS count FROM tickets WHERE status IN ('admitted', 'entered')`,
-    ).one().count;
+    const admitted = sql.exec(`SELECT COUNT(*) AS count FROM tickets WHERE status = 'admitted'`).one().count;
+    const occupied = admitted + this.counter('entered');
     const waiting = sql.exec(
       `SELECT sequence, id FROM tickets WHERE status = 'waiting' ORDER BY sequence LIMIT ?`,
       Math.min(rateRoom, Math.max(0, config.capacity - occupied)),
@@ -246,12 +344,16 @@ export class QueueDurableObject extends DurableObject {
 
   async scheduleNext(now) {
     const sql = this.ctx.storage.sql;
-    const config = Object.fromEntries(sql.exec('SELECT name, value FROM config').toArray().map((row) => [row.name, row.value]));
+    const config = Object.fromEntries(sql.exec('SELECT name, value FROM config').toArray().map((row) => [row.name, row.name === 'paused' ? Boolean(row.value) : row.value]));
     const waiting = sql.exec(`SELECT COUNT(*) AS count FROM tickets WHERE status = 'waiting'`).one().count;
     const admitted = sql.exec(`SELECT COUNT(*) AS count FROM tickets WHERE status = 'admitted'`).one().count;
-    const entered = sql.exec(`SELECT COUNT(*) AS count FROM tickets WHERE status = 'entered'`).one().count;
+    const entered = this.counter('entered');
     let dueAt = null;
-    if (waiting > 0) {
+    if (waiting > 0 && config.paused) {
+      if (admitted > 0) dueAt = sql.exec(
+        `SELECT MIN(permit_expires_at) AS next FROM tickets WHERE status = 'admitted'`,
+      ).one().next;
+    } else if (waiting > 0) {
       if (config.capacity > admitted + entered) dueAt = now + 1000;
       else if (admitted > 0) dueAt = sql.exec(
         `SELECT MIN(permit_expires_at) AS next FROM tickets WHERE status = 'admitted'`,
@@ -311,4 +413,33 @@ async function readJson(request) {
 function positiveInt(value, fallback) {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function booleanValue(value, fallback) {
+  if (value === undefined) return fallback;
+  if (value === true || value === 'true' || value === '1') return true;
+  if (value === false || value === 'false' || value === '0') return false;
+  return fallback;
+}
+
+function eventIsAllowed(eventId, env) {
+  const defaultEventId = env.EVENT_ID || 'demo';
+  if (env.ALLOWED_EVENT_IDS === undefined || eventId === defaultEventId) return true;
+  return env.ALLOWED_EVENT_IDS.split(',').map((rule) => rule.trim()).filter(Boolean)
+    .some((rule) => rule.endsWith('*')
+      ? eventId.startsWith(rule.slice(0, -1))
+      : eventId === rule);
+}
+
+function hasValidAdminToken(request, expectedToken) {
+  if (!expectedToken?.trim()) return true;
+  const suppliedToken = request.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1];
+  if (!suppliedToken) return false;
+  const encoder = new TextEncoder();
+  const expected = encoder.encode(expectedToken.trim());
+  const supplied = encoder.encode(suppliedToken);
+  if (expected.length !== supplied.length) return false;
+  let difference = 0;
+  for (let index = 0; index < expected.length; index += 1) difference |= expected[index] ^ supplied[index];
+  return difference === 0;
 }

@@ -1,10 +1,14 @@
+const TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const TERMINAL_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+
 export class MemoryStore {
   constructor(defaultConfig) {
     this.config = { ...defaultConfig };
     this.tickets = new Map();
     this.clientTickets = new Map();
-    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, expired: 0 };
+    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, expired: 0, cancelled: 0, entered: 0 };
     this.sequence = 1;
+    this.lastTerminalCleanupAt = 0;
   }
 
   async connect() {}
@@ -23,12 +27,24 @@ export class MemoryStore {
         this.metrics.expired += 1;
       }
     }
+    this.pruneTerminalTickets(now);
+  }
+
+  pruneTerminalTickets(now) {
+    if (now - this.lastTerminalCleanupAt < TERMINAL_CLEANUP_INTERVAL_MS) return;
+    this.lastTerminalCleanupAt = now;
+    const cutoff = now - TERMINAL_RETENTION_MS;
+    for (const [id, ticket] of this.tickets) {
+      if (!['entered', 'expired', 'cancelled'].includes(ticket.status) || ticket.updatedAt > cutoff) continue;
+      this.tickets.delete(id);
+      if (this.clientTickets.get(ticket.clientId) === id) this.clientTickets.delete(ticket.clientId);
+    }
   }
 
   async join(clientId, now, id) {
     this.expirePermits(now);
     let ticket = this.tickets.get(this.clientTickets.get(clientId));
-    if (!ticket || ticket.status === 'expired') {
+    if (!ticket || ticket.status === 'expired' || ticket.status === 'cancelled') {
       ticket = { id, clientId, sequence: this.sequence++, status: 'waiting', createdAt: now, updatedAt: now };
       this.tickets.set(ticket.id, ticket);
       this.clientTickets.set(clientId, ticket.id);
@@ -51,6 +67,21 @@ export class MemoryStore {
       ticket.status = 'entered';
       ticket.updatedAt = now;
       ticket.enteredAt = now;
+      this.metrics.entered += 1;
+    }
+    return { status: ticket.status, ticket: this.publicTicket(ticket) };
+  }
+
+  async cancel(id, now) {
+    this.expirePermits(now);
+    const ticket = this.tickets.get(id);
+    if (!ticket) return { status: 'not_found' };
+    if (ticket.status === 'waiting') {
+      ticket.status = 'cancelled';
+      ticket.updatedAt = now;
+      this.metrics.cancelled += 1;
+    } else if (ticket.status !== 'cancelled' && ticket.status !== 'expired') {
+      return { status: 'conflict', ticket: this.publicTicket(ticket) };
     }
     return { status: ticket.status, ticket: this.publicTicket(ticket) };
   }
@@ -62,7 +93,9 @@ export class MemoryStore {
 
   async processAdmissions(now) {
     this.expirePermits(now);
-    const occupied = [...this.tickets.values()].filter((ticket) => ticket.status === 'admitted' || ticket.status === 'entered').length;
+    if (this.config.paused) return;
+    const admitted = [...this.tickets.values()].filter((ticket) => ticket.status === 'admitted').length;
+    const occupied = admitted + this.metrics.entered;
     const waiting = [...this.tickets.values()]
       .filter((ticket) => ticket.status === 'waiting')
       .sort((a, b) => a.sequence - b.sequence);
@@ -80,17 +113,17 @@ export class MemoryStore {
     const all = [...this.tickets.values()];
     const waiting = all.filter((ticket) => ticket.status === 'waiting').sort((a, b) => a.sequence - b.sequence);
     const admitted = all.filter((ticket) => ticket.status === 'admitted').length;
-    const entered = all.filter((ticket) => ticket.status === 'entered').length;
     return {
       storage: 'memory',
       config: { ...this.config },
       metrics: {
         waiting: waiting.length,
         admitted,
-        entered,
+        entered: this.metrics.entered,
         expired: this.metrics.expired,
+        cancelled: this.metrics.cancelled,
         total: this.metrics.total,
-        occupied: admitted + entered,
+        occupied: admitted + this.metrics.entered,
         requests: this.metrics.requests,
         errors: this.metrics.errors,
         averageLatencyMs: this.metrics.requests ? Math.round(this.metrics.latencyTotalMs / this.metrics.requests) : 0,

@@ -165,6 +165,12 @@ function recordQueueHistory(state) {
     waiting: state.metrics.waiting,
     occupied: state.metrics.occupied,
     capacity: state.config.capacity,
+    admitted: state.metrics.admitted,
+    expired: state.metrics.expired,
+    cancelled: state.metrics.cancelled,
+    rejectedFull: state.metrics.rejectedFull,
+    rejectedClosed: state.metrics.rejectedClosed,
+    errors: state.metrics.errors,
     oldestWaitingSeconds: state.metrics.oldestWaitingSeconds,
   });
   if (queueHistory.length > MAX_HISTORY_POINTS) queueHistory.shift();
@@ -183,12 +189,19 @@ function loadQueueHistory() {
       Number.isInteger(point.waiting) && point.waiting >= 0 &&
       Number.isInteger(point.occupied) && point.occupied >= 0 &&
       Number.isInteger(point.capacity) && point.capacity > 0)
-      .map((point) => ({
-        ...point,
-        oldestWaitingSeconds: Number.isInteger(point.oldestWaitingSeconds) && point.oldestWaitingSeconds >= 0
-          ? point.oldestWaitingSeconds
-          : null,
-      }))
+      .map((point) => {
+        const optionalCount = (value) => Number.isInteger(value) && value >= 0 ? value : null;
+        return {
+          ...point,
+          admitted: optionalCount(point.admitted),
+          expired: optionalCount(point.expired),
+          cancelled: optionalCount(point.cancelled),
+          rejectedFull: optionalCount(point.rejectedFull),
+          rejectedClosed: optionalCount(point.rejectedClosed),
+          errors: optionalCount(point.errors),
+          oldestWaitingSeconds: optionalCount(point.oldestWaitingSeconds),
+        };
+      })
       .slice(-MAX_HISTORY_POINTS);
   } catch {
     removeStoredValue('session', HISTORY_KEY);
@@ -261,13 +274,19 @@ function csvCell(value) {
 $('#download-history').addEventListener('click', () => {
   if (queueHistory.length === 0) return;
   const rows = [
-    ['fecha_utc', 'actividad', 'esperando', 'plazas_ocupadas', 'aforo', 'espera_mas_antigua_segundos'],
-    ...queueHistory.map(({ timestamp, waiting, occupied, capacity, oldestWaitingSeconds }) => [
+    ['fecha_utc', 'actividad', 'esperando', 'plazas_ocupadas', 'aforo', 'admitidos_con_permiso', 'caducados', 'cancelados', 'rechazos_cola_llena', 'rechazos_cola_cerrada', 'errores', 'espera_mas_antigua_segundos'],
+    ...queueHistory.map(({ timestamp, waiting, occupied, capacity, admitted, expired, cancelled, rejectedFull, rejectedClosed, errors, oldestWaitingSeconds }) => [
       timestamp,
       eventId || 'predeterminada',
       waiting,
       occupied,
       capacity,
+      admitted ?? '',
+      expired ?? '',
+      cancelled ?? '',
+      rejectedFull ?? '',
+      rejectedClosed ?? '',
+      errors ?? '',
       oldestWaitingSeconds ?? '',
     ]),
   ];
@@ -333,8 +352,10 @@ function setTicket(ticket) {
   const messages = {
     waiting: peopleAhead === null
       ? 'Estamos calculando tu posición. La página se actualizará automáticamente.'
-      : peopleAhead === 1
-        ? 'Hay 1 persona delante de ti. La página se actualizará automáticamente.'
+      : peopleAhead === 0
+        ? 'Eres la siguiente persona. La página se actualizará automáticamente.'
+        : peopleAhead === 1
+          ? 'Hay 1 persona delante de ti. La página se actualizará automáticamente.'
         : `Hay ${peopleAhead} personas delante de ti. La página se actualizará automáticamente.`,
     admitted: `¡Ya puedes entrar! Tu permiso caduca a las ${new Date(ticket.permitExpiresAt).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}.`,
     entered: 'Has entrado en la actividad. ¡Que la disfrutes!',

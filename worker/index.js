@@ -33,7 +33,8 @@ export default {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return withSecurityHeaders(await env.ASSETS.fetch(request));
 
-    const eventId = url.searchParams.get('event') || env.EVENT_ID || 'demo';
+    const requestedEventId = url.searchParams.get('event');
+    const eventId = requestedEventId === null ? (env.EVENT_ID || 'demo') : requestedEventId;
     if (!/^[a-zA-Z0-9._-]{1,64}$/.test(eventId)) {
       return apiError('event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).', 400);
     }
@@ -191,7 +192,7 @@ export class QueueDurableObject extends DurableObject {
             values[name] = body[name] ? 1 : 0;
             continue;
           }
-          const value = Number(body[name]);
+          const value = body[name];
           const minimum = name === 'waitingTimeoutSeconds' ? 60 : 1;
           const maximum = name === 'maxWaitingTickets' ? 1_000_000 : name === 'waitingTimeoutSeconds' ? 86_400 : 10_000;
           if (!Number.isInteger(value) || value < minimum || value > maximum) {
@@ -551,12 +552,12 @@ async function readJson(request) {
 
 function positiveInt(value, fallback) {
   const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 function boundedInt(value, fallback, maximum, minimum = 1) {
   const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : fallback;
+  return Number.isSafeInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : fallback;
 }
 
 function booleanValue(value, fallback) {

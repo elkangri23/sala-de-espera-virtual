@@ -33,12 +33,12 @@ const defaultConfig = {
 
 function positiveInt(value, fallback) {
   const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 function boundedInt(value, fallback, maximum, minimum = 1) {
   const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : fallback;
+  return Number.isSafeInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : fallback;
 }
 
 function booleanValue(value, fallback) {
@@ -221,11 +221,13 @@ async function start() {
     let store;
     let resetCompleted = false;
     try {
-      store = await storeForEvent(url.searchParams.get('event') || defaultEventId);
+      const requestedEventId = url.searchParams.get('event');
+      const eventId = requestedEventId === null ? defaultEventId : requestedEventId;
+      store = await storeForEvent(eventId);
       store.lastUsedAt = Date.now();
       if (request.method === 'GET' && pathname === '/api/metrics') {
         const state = await store.getState(Date.now());
-        sendText(200, formatPrometheusMetrics(state, url.searchParams.get('event') || defaultEventId));
+        sendText(200, formatPrometheusMetrics(state, eventId));
       } else if (request.method === 'GET' && pathname === '/api/state') {
         sendJson(200, await store.getState(Date.now()));
       } else if (request.method === 'POST' && pathname === '/api/join') {
@@ -266,7 +268,7 @@ async function start() {
         const values = {};
         for (const key of ['capacity', 'admissionsPerSecond', 'permitTtlSeconds', 'maxWaitingTickets', 'waitingTimeoutSeconds']) {
           if (body[key] !== undefined) {
-            const value = Number(body[key]);
+            const value = body[key];
             const minimum = key === 'waitingTimeoutSeconds' ? 60 : 1;
             const maximum = key === 'maxWaitingTickets' ? 1_000_000 : key === 'waitingTimeoutSeconds' ? 86_400 : 10_000;
             if (!Number.isInteger(value) || value < minimum || value > maximum) {

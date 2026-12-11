@@ -1,11 +1,21 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
+import { availableParallelism } from 'node:os';
 
-const options = parseArgs(process.argv.slice(2));
+const options = await parseArgs(process.argv.slice(2));
 const MAX_FAILURE_DETAILS = 25;
 const samples = [];
 const runStartedAt = performance.now();
 const runStartedIso = new Date().toISOString();
+const interruptionController = new AbortController();
+let interrupted = false;
+let currentPhase = 'inicialización';
+
+process.once('SIGINT', () => {
+  interrupted = true;
+  interruptionController.abort();
+});
+
 const virtualUsers = Array.from({ length: options.users }, (_, index) => ({
   clientId: randomUUID(),
   label: `visitor-${index + 1}`,
@@ -18,6 +28,14 @@ async function request(path, { method = 'GET', body, visitor, phase } = {}) {
   let payload;
   let transportError = null;
   let timedOut = false;
+  const controller = new AbortController();
+  const abortOnInterrupt = () => controller.abort();
+  interruptionController.signal.addEventListener('abort', abortOnInterrupt, { once: true });
+  if (interruptionController.signal.aborted) abortOnInterrupt();
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, options.requestTimeoutMs);
   try {
     const url = new URL(path, options.url);
     if (options.eventId) url.searchParams.set('event', options.eventId);
@@ -25,18 +43,21 @@ async function request(path, { method = 'GET', body, visitor, phase } = {}) {
       method,
       headers: body === undefined ? undefined : { 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(options.requestTimeoutMs),
+      signal: controller.signal,
     });
     payload = await response.json();
   } catch (error) {
-    timedOut = error.name === 'TimeoutError';
+    timedOut ||= error.name === 'TimeoutError';
     transportError = timedOut
       ? `Timeout de petición tras ${options.requestTimeoutMs} ms`
-      : error.message;
+      : interrupted ? 'Petición cancelada por interrupción del usuario' : error.message;
+  } finally {
+    clearTimeout(timeoutId);
+    interruptionController.signal.removeEventListener('abort', abortOnInterrupt);
   }
   const responseError = typeof payload?.error === 'string' ? payload.error.trim().slice(0, 300) : null;
   const sample = {
-    operation: `${method} ${path.split('?')[0].replace(/\/api\/tickets\/[^/]+$/, '/api/tickets/:id')}`,
+    operation: `${method} ${path.split('?')[0].replace(/\/api\/tickets\/[^/]+(\/enter)?$/, (_, suffix = '') => `/api/tickets/:id${suffix}`)}`,
     ...(visitor ? { visitor: visitor.label } : {}),
     ...(phase ? { phase } : {}),
     status: response?.status ?? null,
@@ -55,7 +76,7 @@ async function pool(items, task, label) {
   let completed = 0;
   const progressInterval = Math.max(1, Math.ceil(items.length / 10));
   const workers = Array.from({ length: Math.min(options.concurrency, items.length) }, async () => {
-    while (cursor < items.length) {
+    while (cursor < items.length && !interrupted) {
       const index = cursor++;
       await task(items[index], index);
       completed += 1;
@@ -73,26 +94,35 @@ async function safelyGetState(phase) {
   return sample.ok ? payload : null;
 }
 
+currentPhase = 'state-before';
 const before = await safelyGetState('state-before');
 const joined = new Map();
 const retryResults = [];
 
-await pool(virtualUsers, async (visitor) => {
-  const result = await request('/api/join', { method: 'POST', body: { clientId: visitor.clientId }, visitor, phase: 'join' });
-  if (result.sample.ok && result.payload?.id) {
-    visitor.ticketId = result.payload.id;
-    joined.set(visitor.clientId, result.payload.id);
-  }
-}, 'Alta inicial');
+if (!interrupted) {
+  currentPhase = 'join';
+  await pool(virtualUsers, async (visitor) => {
+    const result = await request('/api/join', { method: 'POST', body: { clientId: visitor.clientId }, visitor, phase: 'join' });
+    if (result.sample.ok && result.payload?.id) {
+      visitor.ticketId = result.payload.id;
+      joined.set(visitor.clientId, result.payload.id);
+    }
+  }, 'Alta inicial');
+}
 
-await pool(virtualUsers.filter((visitor) => visitor.ticketId), async (visitor) => {
-  const result = await request('/api/join', { method: 'POST', body: { clientId: visitor.clientId }, visitor, phase: 'idempotent-retry' });
-  const passed = result.sample.ok && result.payload?.id === visitor.ticketId;
-  retryResults.push({ visitor: visitor.label, passed });
-}, 'Reintentos idempotentes');
+if (!interrupted) {
+  currentPhase = 'idempotent-retry';
+  await pool(virtualUsers.filter((visitor) => visitor.ticketId), async (visitor) => {
+    const result = await request('/api/join', { method: 'POST', body: { clientId: visitor.clientId }, visitor, phase: 'idempotent-retry' });
+    const passed = result.sample.ok && result.payload?.id === visitor.ticketId;
+    retryResults.push({ visitor: visitor.label, passed });
+  }, 'Reintentos idempotentes');
+}
 
 const observedAdmissions = new Map();
 for (let round = 0; round < options.polls; round += 1) {
+  if (interrupted) break;
+  currentPhase = `status-poll-${round + 1}`;
   await pool(virtualUsers.filter((visitor) => visitor.ticketId), async (visitor) => {
     const result = await request(`/api/tickets/${encodeURIComponent(visitor.ticketId)}`, {
       visitor,
@@ -100,6 +130,7 @@ for (let round = 0; round < options.polls; round += 1) {
     });
     if (result.sample.ok && Number.isFinite(result.payload?.admittedAt) && Number.isFinite(result.payload?.joinedAt)) {
       observedAdmissions.set(visitor.ticketId, {
+        status: result.payload.status,
         admittedAt: result.payload.admittedAt,
         waitMs: Math.max(0, result.payload.admittedAt - result.payload.joinedAt),
       });
@@ -108,7 +139,35 @@ for (let round = 0; round < options.polls; round += 1) {
   if (round + 1 < options.polls && options.pauseMs > 0) await delay(options.pauseMs);
 }
 
-const after = await safelyGetState('state-after');
+const admissionEntryResults = [];
+if (options.enterAdmitted && !interrupted) {
+  const entryCandidates = virtualUsers.filter((visitor) =>
+    visitor.ticketId && observedAdmissions.get(visitor.ticketId)?.status === 'admitted');
+  currentPhase = 'enter-admitted';
+  await pool(entryCandidates, async (visitor) => {
+    const result = await request(`/api/tickets/${encodeURIComponent(visitor.ticketId)}/enter`, {
+      method: 'POST',
+      body: {},
+      visitor,
+      phase: 'enter-admitted',
+    });
+    const passed = result.sample.ok && result.payload?.status === 'entered';
+    let retryPassed = null;
+    if (options.retryEnter && passed) {
+      const retry = await request(`/api/tickets/${encodeURIComponent(visitor.ticketId)}/enter`, {
+        method: 'POST',
+        body: {},
+        visitor,
+        phase: 'enter-idempotent-retry',
+      });
+      retryPassed = retry.sample.ok && retry.payload?.status === 'entered';
+    }
+    admissionEntryResults.push({ visitor: visitor.label, passed, retryPassed });
+  }, 'Consumo de permisos');
+}
+
+currentPhase = 'state-after';
+const after = interrupted ? null : await safelyGetState('state-after');
 const successfulSamples = samples.filter((sample) => sample.ok);
 const non2xxSamples = samples.filter((sample) =>
   sample.status !== null && (sample.status < 200 || sample.status >= 300),
@@ -135,6 +194,13 @@ const admissionWaitDurationsMs = [...observedAdmissions.values()].map(({ waitMs 
 const admissionWaitLimitApplicable = options.maxWaitSeconds !== null && admissionWaitDurationsMs.length > 0;
 const admissionWaitLimitPassed = !admissionWaitLimitApplicable ||
   percentile(admissionWaitDurationsMs, 0.95) <= options.maxWaitSeconds * 1000;
+const admittedTicketEntryCheckApplicable = options.enterAdmitted && admissionEntryResults.length > 0;
+const admittedTicketEntryCheckPassed = !admittedTicketEntryCheckApplicable ||
+  admissionEntryResults.every((result) => result.passed);
+const admittedTicketEntryRetryCount = admissionEntryResults.filter((result) => result.retryPassed !== null).length;
+const admittedTicketEntryRetryCheckApplicable = options.retryEnter && admittedTicketEntryRetryCount > 0;
+const admittedTicketEntryRetryCheckPassed = !admittedTicketEntryRetryCheckApplicable ||
+  admissionEntryResults.every((result) => result.retryPassed !== false);
 const admissionRateCheckApplicable = joined.size > 0 || !(options.allowFull || options.allowClosed);
 const observedAdmissionRatePassed = Boolean(after && (!admissionRateCheckApplicable ||
   (observedAdmissionRateSampled && [...admissionsPerSecond.values()]
@@ -150,6 +216,14 @@ const byPhase = samples.reduce((groups, sample) => {
 const elapsedSeconds = Math.max((performance.now() - runStartedAt) / 1000, 0.001);
 
 const report = {
+  status: interrupted ? 'partial' : 'complete',
+  ...(interrupted ? { interruption: { phase: currentPhase, at: new Date().toISOString() } } : {}),
+  runner: {
+    nodeVersion: process.version,
+    platform: process.platform,
+    architecture: process.arch,
+    availableParallelismEstimate: availableParallelism(),
+  },
   scenario: {
     url: options.url,
     eventId: options.eventId,
@@ -160,6 +234,8 @@ const report = {
     allowFull: options.allowFull,
     allowClosed: options.allowClosed,
     maxWaitSeconds: options.maxWaitSeconds,
+    enterAdmitted: options.enterAdmitted,
+    retryEnter: options.retryEnter,
     startedAt: runStartedIso,
     durationSeconds: round(elapsedSeconds, 2),
     requestTimeoutMs: options.requestTimeoutMs,
@@ -219,6 +295,14 @@ const report = {
     observedAdmissionRatePassed,
     admissionWaitLimitApplicable,
     admissionWaitLimitPassed,
+    admittedTicketEntriesAttempted: admissionEntryResults.length,
+    admittedTicketEntriesPassed: admissionEntryResults.filter((result) => result.passed).length,
+    admittedTicketEntryCheckApplicable,
+    admittedTicketEntryCheckPassed,
+    admittedTicketEntryRetriesAttempted: admittedTicketEntryRetryCount,
+    admittedTicketEntryRetriesPassed: admissionEntryResults.filter((result) => result.retryPassed === true).length,
+    admittedTicketEntryRetryCheckApplicable,
+    admittedTicketEntryRetryCheckPassed,
     queueOrderSampled: after?.queue.length ?? 0,
     queueOrderPassed: Boolean(after && after.queue.every((ticket, index, queue) =>
       ticket.position === index + 1 && (index === 0 || ticket.joinedAt >= queue[index - 1].joinedAt))),
@@ -237,6 +321,8 @@ const failedChecks = [
   ['observedAdmissionRateSampled', !report.checks.admissionRateCheckApplicable || report.checks.observedAdmissionRateSampled],
   ['observedAdmissionRatePassed', report.checks.observedAdmissionRatePassed],
   ['admissionWaitLimitPassed', !report.checks.admissionWaitLimitApplicable || report.checks.admissionWaitLimitPassed],
+  ['admittedTicketEntryCheckPassed', !report.checks.admittedTicketEntryCheckApplicable || report.checks.admittedTicketEntryCheckPassed],
+  ['admittedTicketEntryRetryCheckPassed', !report.checks.admittedTicketEntryRetryCheckApplicable || report.checks.admittedTicketEntryRetryCheckPassed],
   ['queueOrderPassed', report.checks.queueOrderPassed],
 ].filter(([, passed]) => !passed).map(([name]) => name);
 report.validation = {
@@ -245,9 +331,10 @@ report.validation = {
 };
 
 console.log(JSON.stringify(report, null, 2));
-if (!report.validation.passed) process.exitCode = 1;
+if (interrupted) process.exitCode = 130;
+else if (!report.validation.passed) process.exitCode = 1;
 
-function parseArgs(args) {
+async function parseArgs(args) {
   const config = {
     url: process.env.BASE_URL ?? 'http://localhost:3000',
     eventId: null,
@@ -260,6 +347,8 @@ function parseArgs(args) {
     allowFull: false,
     allowClosed: false,
     maxWaitSeconds: null,
+    enterAdmitted: false,
+    retryEnter: false,
   };
   const mapping = { '--url': 'url', '--event': 'eventId', '--users': 'users', '--concurrency': 'concurrency', '--polls': 'polls', '--pause-ms': 'pauseMs', '--request-timeout-ms': 'requestTimeoutMs', '--max-wait-seconds': 'maxWaitSeconds' };
   for (let index = 0; index < args.length; index += 1) {
@@ -271,12 +360,39 @@ function parseArgs(args) {
       config.allowClosed = true;
       continue;
     }
+    if (args[index] === '--enter-admitted') {
+      config.enterAdmitted = true;
+      continue;
+    }
+    if (args[index] === '--retry-enter') {
+      config.enterAdmitted = true;
+      config.retryEnter = true;
+      continue;
+    }
     if (args[index] === '--progress') {
       config.progress = true;
       continue;
     }
     if (args[index] === '--help' || args[index] === '-h') {
-      console.log('Uso: npm run load -- [--url URL] [--event ID] [--users N] [--concurrency N] [--polls N] [--pause-ms N] [--request-timeout-ms N] [--max-wait-seconds N] [--allow-full] [--allow-closed] [--progress]');
+      await new Promise((resolve) => process.stdout.write(`${[
+        'Uso: npm run load -- [opciones]',
+        '',
+        'Opciones:',
+        '  --url URL                  API a cargar (por defecto BASE_URL o http://localhost:3000)',
+        '  --event ID                 Actividad aislada; letras, números, punto, guion y guion bajo',
+        '  --users N                  Visitantes, 1–10000 (por defecto 50)',
+        '  --concurrency N            Solicitudes simultáneas, 1–500 (por defecto 10)',
+        '  --polls N                  Consultas de estado por visitante, 1–100 (por defecto 2)',
+        '  --pause-ms N               Pausa entre consultas, 0–60000 ms (por defecto 1000)',
+        '  --request-timeout-ms N     Timeout por petición, 100–120000 ms (por defecto 10000)',
+        '  --max-wait-seconds N       Falla si p95 de admisión supera 1–86400 s',
+        '  --allow-full               Acepta rechazos HTTP 429 por cola llena',
+        '  --allow-closed             Acepta rechazos HTTP 409 por cola cerrada',
+        '  --enter-admitted           Consume los permisos observados como admitidos',
+        '  --retry-enter              Repite cada consumo exitoso y comprueba su idempotencia',
+        '  --progress                 Muestra el avance en stderr',
+        '  -h, --help                 Muestra esta ayuda',
+      ].join('\n')}\n`, resolve));
       process.exit(0);
     }
     const key = mapping[args[index]];
@@ -321,5 +437,14 @@ function round(value, digits = 0) {
 }
 
 function delay(milliseconds) {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+  if (interrupted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(finish, milliseconds);
+    function finish() {
+      clearTimeout(timer);
+      interruptionController.signal.removeEventListener('abort', finish);
+      resolve();
+    }
+    interruptionController.signal.addEventListener('abort', finish, { once: true });
+  });
 }

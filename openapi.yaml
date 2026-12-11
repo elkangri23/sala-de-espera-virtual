@@ -143,10 +143,12 @@ paths:
     delete:
       tags: [Turnos]
       summary: Cancelar un turno que sigue esperando
-      description: La operación es idempotente. Los turnos admitidos o consumidos no se cancelan.
+      description: >-
+        La operación es idempotente: si el turno ya está cancelado o caducado,
+        devuelve su estado terminal. Los turnos admitidos o consumidos no se cancelan.
       responses:
         '200':
-          description: Turno cancelado o ya cancelado.
+          description: Turno cancelado, ya cancelado o caducado antes de la petición.
           content:
             application/json:
               schema:
@@ -178,9 +180,14 @@ paths:
     post:
       tags: [Turnos]
       summary: Consumir el permiso de admisión
+      description: >-
+        La primera llamada consume el permiso y cambia el turno a `entered`.
+        Las llamadas repetidas son idempotentes: devuelven el turno `entered`
+        sin volver a incrementar la métrica de permisos consumidos. Si el
+        permiso ya caducó antes del primer consumo, la respuesta es HTTP 409.
       responses:
         '200':
-          description: Turno admitido o ya consumido.
+          description: Turno consumido ahora o en una llamada anterior.
           content:
             application/json:
               schema:
@@ -401,7 +408,8 @@ components:
         capacity:
           type: integer
           minimum: 1
-          maximum: 10000
+          maximum: 9007199254740991
+          description: Aforo configurado. El valor inicial acepta cualquier entero positivo seguro; las actualizaciones por PATCH admiten hasta 10000.
         maxWaitingTickets:
           type: integer
           minimum: 1
@@ -414,11 +422,13 @@ components:
         admissionsPerSecond:
           type: integer
           minimum: 1
-          maximum: 10000
+          maximum: 9007199254740991
+          description: Ritmo de admisión configurado por segundo. El valor inicial acepta cualquier entero positivo seguro; las actualizaciones por PATCH admiten hasta 10000.
         permitTtlSeconds:
           type: integer
           minimum: 1
-          maximum: 10000
+          maximum: 9007199254740991
+          description: Vigencia configurada del permiso en segundos. El valor inicial acepta cualquier entero positivo seguro; las actualizaciones por PATCH admiten hasta 10000.
         paused:
           type: boolean
         accepting:

@@ -100,15 +100,18 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
 .history-chart { display: block; width: 100%; height: 132px; margin-top: 12px; overflow: visible; }
 .chart-grid { stroke: rgba(233, 244, 235, .13); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .chart-axis-label { fill: #809795; font: 8px 'DM Mono', monospace; }
+.history-time-range { display: flex; justify-content: space-between; gap: 12px; margin: -2px 0 9px; color: #809795; font: 9px 'DM Mono', monospace; }
 .history-line { fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .history-point { stroke: #102b36; stroke-width: 2; vector-effect: non-scaling-stroke; }
 .history-waiting { stroke: var(--mint); fill: var(--mint); }
 .history-occupied { stroke: #f0c36d; fill: #f0c36d; }
+.history-capacity { stroke: #91aaff; stroke-dasharray: 4 4; }
 .history-legend { display: flex; gap: 18px; }
 .history-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .history-legend i { width: 7px; height: 7px; border-radius: 50%; }
 .legend-waiting { background: var(--mint); }
 .legend-occupied { background: #f0c36d; }
+.history-legend .legend-capacity { width: 10px; height: 0; border-top: 2px dashed #91aaff; border-radius: 0; }
 .history-summary { margin: 10px 0 0; color: #b6c5c3; font-size: 11px; line-height: 1.5; }
 .settings { color: #cad5d0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 16px 3px; font-size: 13px; }
 .settings summary { cursor: pointer; }

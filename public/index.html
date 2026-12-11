@@ -46,7 +46,7 @@
         <div id="ticket-state" class="ticket-state" hidden>
           <p class="position-caption">TU POSICIÓN EN LA FILA</p>
           <div id="position" class="position">—</div>
-          <p id="status-message" class="status-message" role="status" aria-live="polite" aria-atomic="true">Buscando tu turno…</p>
+          <p id="status-message" class="status-message" role="status" aria-live="polite" aria-atomic="true" tabindex="-1">Buscando tu turno…</p>
           <p id="wait-estimate" class="wait-estimate" hidden></p>
           <div id="progress-track" class="progress-track"><progress id="progress-bar" class="progress-bar" max="100" value="0" aria-label="Progreso aproximado de la fila"></progress></div>
           <button id="enter-button" class="button button-primary" hidden>Entrar en la actividad <span aria-hidden="true">→</span></button>
@@ -83,11 +83,13 @@
           <text id="history-max-label" class="chart-axis-label" x="8" y="10">0</text>
           <polyline id="waiting-history-line" class="history-line history-waiting" points="" />
           <polyline id="occupied-history-line" class="history-line history-occupied" points="" />
+          <polyline id="capacity-history-line" class="history-line history-capacity" points="" />
           <circle id="waiting-history-point" class="history-point history-waiting" cx="354" cy="108" r="3" visibility="hidden" />
           <circle id="occupied-history-point" class="history-point history-occupied" cx="354" cy="108" r="3" visibility="hidden" />
           <text class="chart-axis-label" x="8" y="117">0</text>
         </svg>
-        <div class="history-legend" aria-hidden="true"><span><i class="legend-waiting"></i>ESPERANDO</span><span><i class="legend-occupied"></i>PLAZAS OCUPADAS</span></div>
+        <p id="history-time-range" class="history-time-range" aria-label="Intervalo de las lecturas"><time id="history-start-time">Sin datos</time><span aria-hidden="true">—</span><time id="history-end-time">Sin datos</time></p>
+        <div class="history-legend" aria-hidden="true"><span><i class="legend-waiting"></i>ESPERANDO</span><span><i class="legend-occupied"></i>PLAZAS OCUPADAS</span><span><i class="legend-capacity"></i>AFORO</span></div>
         <p id="history-summary" class="history-summary">El gráfico mostrará hasta 60 lecturas mientras esta página permanezca abierta.</p>
       </section>
 

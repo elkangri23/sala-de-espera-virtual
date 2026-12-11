@@ -150,11 +150,8 @@ export class MemoryStore {
       this.admissionWindow = window;
       this.admittedThisSecond = 0;
     }
-    const admitted = [...this.tickets.values()].filter((ticket) => ticket.status === 'admitted').length;
+    const { admitted, waiting } = this.queueSnapshot();
     const occupied = admitted + this.metrics.entered;
-    const waiting = [...this.tickets.values()]
-      .filter((ticket) => ticket.status === 'waiting')
-      .sort((a, b) => a.sequence - b.sequence);
     const rateRoom = Math.max(0, this.config.admissionsPerSecond - this.admittedThisSecond);
     const count = Math.min(Math.max(0, this.config.capacity - occupied), rateRoom, waiting.length);
     const admittedNow = waiting.slice(0, count);
@@ -170,9 +167,7 @@ export class MemoryStore {
 
   async getState(now) {
     this.expirePermits(now);
-    const all = [...this.tickets.values()];
-    const waiting = all.filter((ticket) => ticket.status === 'waiting').sort((a, b) => a.sequence - b.sequence);
-    const admitted = all.filter((ticket) => ticket.status === 'admitted').length;
+    const { admitted, waiting } = this.queueSnapshot();
     return {
       storage: 'memory',
       config: { ...this.config },
@@ -197,6 +192,17 @@ export class MemoryStore {
     };
   }
 
+  queueSnapshot() {
+    let admitted = 0;
+    const waiting = [];
+    // Map conserva el orden FIFO en que se insertan los turnos.
+    for (const ticket of this.tickets.values()) {
+      if (ticket.status === 'waiting') waiting.push(ticket);
+      else if (ticket.status === 'admitted') admitted += 1;
+    }
+    return { admitted, waiting };
+  }
+
   async recordRequest(status, durationMs) {
     this.metrics.requests += 1;
     if (status >= 400) this.metrics.errors += 1;
@@ -204,9 +210,15 @@ export class MemoryStore {
   }
 
   publicTicket(ticket) {
-    const position = ticket.status === 'waiting'
-      ? [...this.tickets.values()].filter((candidate) => candidate.status === 'waiting' && candidate.sequence < ticket.sequence).length + 1
-      : null;
+    let position = null;
+    if (ticket.status === 'waiting') {
+      position = 0;
+      // Map mantiene el orden FIFO, por lo que no hace falta recorrer los turnos posteriores.
+      for (const candidate of this.tickets.values()) {
+        if (candidate.status === 'waiting') position += 1;
+        if (candidate.id === ticket.id) break;
+      }
+    }
     return {
       id: ticket.id,
       status: ticket.status,

@@ -151,6 +151,26 @@ const report = {
     admittedTicketEntryRetriesPassed: { traditional: traditional.checks.admittedTicketEntryRetriesPassed, edge: edge.checks.admittedTicketEntryRetriesPassed },
     admittedTicketEntryRetryCheckPassed: { traditional: traditional.checks.admittedTicketEntryRetryCheckPassed, edge: edge.checks.admittedTicketEntryRetryCheckPassed },
   },
+  pairedComparison: {
+    requestsPerSecond: pairedDifference(runs,
+      (run) => run.traditional.requests.requestsPerSecond,
+      (run) => run.edge.requests.requestsPerSecond),
+    averageLatencyMs: pairedDifference(runs,
+      (run) => run.traditional.requests.latencyMs.average,
+      (run) => run.edge.requests.latencyMs.average),
+    p95LatencyMs: pairedDifference(runs,
+      (run) => run.traditional.requests.latencyMs.p95,
+      (run) => run.edge.requests.latencyMs.p95),
+    averageAdmissionWaitMs: pairedDifference(runs,
+      (run) => run.traditional.admissionWaitMs.average,
+      (run) => run.edge.admissionWaitMs.average),
+    p50AdmissionWaitMs: pairedDifference(runs,
+      (run) => run.traditional.admissionWaitMs.p50,
+      (run) => run.edge.admissionWaitMs.p50),
+    p95AdmissionWaitMs: pairedDifference(runs,
+      (run) => run.traditional.admissionWaitMs.p95,
+      (run) => run.edge.admissionWaitMs.p95),
+  },
   runs,
   traditional,
   edge,
@@ -214,7 +234,8 @@ async function runLoad(url, eventId) {
     ].filter(Boolean).join('\n');
     throw new Error(`No se pudo leer el informe para ${url} (código de salida ${result.code ?? 'desconocido'}).${details ? `\n${details}` : ''}`);
   }
-  if (result.code !== 0 && report?.validation?.passed !== false) {
+  const reportSurvivesInterruption = interrupted && ['complete', 'partial'].includes(report?.status);
+  if (result.code !== 0 && report?.validation?.passed !== false && !reportSurvivesInterruption) {
     const stderr = result.stderr.trim().slice(0, 1000);
     throw new Error(`El generador para ${url} terminó con código ${result.code ?? 'desconocido'} aunque el informe no registra una validación fallida.${stderr ? `\nstderr: ${stderr}` : ''}`);
   }
@@ -454,6 +475,27 @@ function difference(traditionalValue, edgeValue) {
   };
 }
 
+function pairedDifference(runs, readTraditional, readEdge) {
+  const deltas = runs.flatMap((run) => {
+    const traditionalValue = readTraditional(run);
+    const edgeValue = readEdge(run);
+    return Number.isFinite(traditionalValue) && Number.isFinite(edgeValue)
+      ? [Math.round((edgeValue - traditionalValue) * 100) / 100]
+      : [];
+  }).sort((a, b) => a - b);
+  const middle = Math.floor(deltas.length / 2);
+  const medianDelta = deltas.length === 0
+    ? null
+    : deltas.length % 2
+      ? deltas[middle]
+      : Math.round((deltas[middle - 1] + deltas[middle]) / 2 * 100) / 100;
+  return {
+    samples: deltas.length,
+    medianDelta,
+    range: deltas.length ? { min: deltas[0], max: deltas.at(-1) } : { min: null, max: null },
+  };
+}
+
 function checksPassed(report) {
   return report.validation.passed;
 }
@@ -512,6 +554,7 @@ function renderPartialMarkdown(report) {
 
 function renderMarkdown(report) {
   const row = (label, metric) => `| ${label} | ${metric.traditional ?? '—'} | ${metric.edge ?? '—'} | ${metric.changePercent === null ? '—' : `${metric.changePercent}%`} |`;
+  const pairedRow = (label, metric) => `| ${label} | ${metric.samples} | ${metric.medianDelta ?? '—'} | ${formatRange(metric.range)} |`;
   const formatRange = (value) => value?.min === null || !value ? '—' : `${value.min}–${value.max}`;
   const check = (value) => value ? 'Correcto' : 'Revisar';
   const markdownCell = (value) => String(value ?? '—').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('|', '\\|').replace(/[\r\n]+/g, ' ');
@@ -600,6 +643,15 @@ function renderMarkdown(report) {
     `| Visitantes admitidos observados (total) | ${report.traditional.checks.visitorsObservedAsAdmitted} | ${report.edge.checks.visitorsObservedAsAdmitted} | — |\n` +
     `${report.scenario.enterAdmitted ? `| Permisos consumidos correctamente | ${report.comparison.admittedTicketEntriesPassed.traditional}/${report.comparison.admittedTicketEntriesAttempted.traditional} | ${report.comparison.admittedTicketEntriesPassed.edge}/${report.comparison.admittedTicketEntriesAttempted.edge} | — |\n` : ''}` +
     `${report.scenario.retryEnter ? `| Reintentos idempotentes de /enter correctos | ${report.comparison.admittedTicketEntryRetriesPassed.traditional}/${report.comparison.admittedTicketEntryRetriesAttempted.traditional} | ${report.comparison.admittedTicketEntryRetriesPassed.edge}/${report.comparison.admittedTicketEntryRetriesAttempted.edge} | — |\n\n` : '\n'}` +
+    `## Diferencias por repetición\n\n` +
+    `Mediana y rango de las diferencias emparejadas (Edge menos Node + Redis). En solicitudes por segundo, un valor positivo indica más caudal en Edge. En latencias de respuesta y tiempos de espera de admisión, un valor positivo indica que Edge tardó más.\n\n` +
+    `| Métrica | Parejas | Mediana de la diferencia | Rango de diferencias |\n|---|---:|---:|---:|\n` +
+    `${pairedRow('Solicitudes por segundo', report.pairedComparison.requestsPerSecond)}\n` +
+    `${pairedRow('Latencia media (ms)', report.pairedComparison.averageLatencyMs)}\n` +
+    `${pairedRow('Latencia p95 (ms)', report.pairedComparison.p95LatencyMs)}\n` +
+    `${pairedRow('Tiempo medio hasta admisión (ms)', report.pairedComparison.averageAdmissionWaitMs)}\n` +
+    `${pairedRow('Tiempo p50 hasta admisión (ms)', report.pairedComparison.p50AdmissionWaitMs)}\n` +
+    `${pairedRow('Tiempo p95 hasta admisión (ms)', report.pairedComparison.p95AdmissionWaitMs)}\n\n` +
     `## Variación entre repeticiones\n\n` +
     `Rangos mínimo–máximo observados entre las ${report.scenario.repetitions} repeticiones.\n\n` +
     `| Métrica | Node + Redis | Worker + DO |\n|---|---:|---:|\n` +

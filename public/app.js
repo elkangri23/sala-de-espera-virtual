@@ -2,6 +2,7 @@ const fallbackStorage = { local: new Map(), session: new Map() };
 const storageUnavailable = { local: false, session: false };
 let persistentStorageAvailable = true;
 let storageNoticeReady = false;
+let lastAnnouncedQueuePosition = null;
 
 function readStoredValue(kind, key) {
   try {
@@ -141,6 +142,12 @@ function markConnectionOffline() {
 function setTextIfChanged(selector, text) {
   const element = $(selector);
   if (element.textContent !== text) element.textContent = text;
+}
+
+function announceTicket(message) {
+  const announcement = $('#ticket-announcement');
+  announcement.textContent = '';
+  requestAnimationFrame(() => { announcement.textContent = message; });
 }
 
 function hideNotice(kind) {
@@ -404,13 +411,15 @@ async function request(path, options = {}) {
   }
 }
 
-function clearCurrentTicket() {
-  const wasTicketActionFocused = [enterButton, leaveButton].includes(document.activeElement);
+function clearCurrentTicket({ announce = true } = {}) {
+  const shouldRestoreFocus = ticketState.contains(document.activeElement);
+  const hadTicket = Boolean(currentTicket || ticketId);
   ticketMutationVersion += 1;
   ticketRefreshSequence += 1;
   removeStoredValue('local', TICKET_KEY);
   ticketId = null;
   currentTicket = null;
+  lastAnnouncedQueuePosition = null;
   document.title = 'Sala de espera virtual';
   ticketState.hidden = true;
   $('#empty-state').hidden = false;
@@ -421,13 +430,17 @@ function clearCurrentTicket() {
   $('#wait-estimate').hidden = true;
   renderPermitCountdown(null);
   updateJoinControl();
-  if (wasTicketActionFocused) joinButton.focus();
+  if (announce && hadTicket && !shouldRestoreFocus) announceTicket('Tu turno ya no está disponible. Puedes pedir otro.');
+  if (shouldRestoreFocus) joinButton.focus();
 }
 
 function setTicket(ticket, { clearConnectionNotice = true, fromRefresh = false } = {}) {
   const focusedTicketAction = [enterButton, leaveButton].includes(document.activeElement) ? document.activeElement : null;
+  const focusedJoinAction = document.activeElement === joinButton;
+  const previousStatus = currentTicket?.status ?? null;
   if (!fromRefresh) ticketMutationVersion += 1;
   if (clearConnectionNotice) hideNotice('connection');
+  hideNotice('ticket-missing');
   currentTicket = ticket;
   ticketId = ticket.id;
   document.title = {
@@ -464,12 +477,34 @@ function setTicket(ticket, { clearConnectionNotice = true, fromRefresh = false }
     cancelled: 'Has salido de la fila. Puedes pedir otro turno cuando quieras.',
   };
   setTextIfChanged('#status-message', messages[ticket.status]);
+  let announcement = null;
+  const canAnnounce = !focusedTicketAction && !focusedJoinAction;
+  if (previousStatus !== ticket.status) {
+    lastAnnouncedQueuePosition = ticket.status === 'waiting' && hasPosition ? ticket.position : null;
+    if (canAnnounce) announcement = messages[ticket.status];
+  } else if (ticket.status === 'waiting' && hasPosition) {
+    if (lastAnnouncedQueuePosition === null) {
+      announcement = messages.waiting;
+      lastAnnouncedQueuePosition = ticket.position;
+    }
+    const positionAdvanced = lastAnnouncedQueuePosition !== null && lastAnnouncedQueuePosition - ticket.position >= 5;
+    const reachedFront = ticket.position === 1 && lastAnnouncedQueuePosition !== null && lastAnnouncedQueuePosition > 1;
+    if (positionAdvanced || reachedFront) {
+      announcement = ticket.position === 1
+        ? 'Eres la siguiente persona en la fila.'
+        : `Tu turno avanza. Hay ${ticket.position - 1} ${ticket.position === 2 ? 'persona' : 'personas'} delante de ti.`;
+      lastAnnouncedQueuePosition = ticket.position;
+    } else if (lastAnnouncedQueuePosition === null) {
+      lastAnnouncedQueuePosition = ticket.position;
+    }
+  } else {
+    lastAnnouncedQueuePosition = null;
+  }
+  if (announcement) announceTicket(announcement);
   renderWaitEstimate(ticket);
   renderPermitCountdown(ticket);
   $('#progress-track').hidden = ticket.status !== 'waiting';
-  const progressBar = $('#progress-bar');
-  if (hasPosition) progressBar.value = Math.max(3, 100 / ticket.position);
-  else progressBar.removeAttribute('value');
+  renderQueueProgress(ticket);
   joinButton.hidden = !['expired', 'cancelled'].includes(ticket.status);
   updateJoinControl();
   enterButton.hidden = ticket.status !== 'admitted';
@@ -479,9 +514,13 @@ function setTicket(ticket, { clearConnectionNotice = true, fromRefresh = false }
     ticketId = null;
   }
   if (focusedTicketAction && focusedTicketAction.hidden) {
-    if (ticket.status === 'admitted') enterButton.focus();
-    else if (['expired', 'cancelled'].includes(ticket.status)) joinButton.focus();
-    else $('#status-message').focus();
+    if (ticket.status === 'admitted') {
+      enterButton.focus();
+      announceTicket(messages.admitted);
+    } else if (['expired', 'cancelled'].includes(ticket.status)) {
+      joinButton.focus();
+      announceTicket(messages[ticket.status]);
+    } else $('#status-message').focus();
   }
 }
 
@@ -512,7 +551,8 @@ async function refreshTicket({ clearConnectionNotice = true } = {}) {
     if (mutationVersion !== ticketMutationVersion || refreshSequence !== ticketRefreshSequence) return null;
     if (error.status === 404) {
       if (clearConnectionNotice) hideNotice('connection');
-      clearCurrentTicket();
+      clearCurrentTicket({ announce: false });
+      showNotice('No encontramos tu turno guardado. Puedes solicitar uno nuevo.', 'ticket-missing');
       return true;
     }
     if (error.status === 400 || error.status === 403) {
@@ -532,6 +572,7 @@ async function refreshState({ clearConnectionNotice = true, knownState = null } 
     const state = knownState ?? await request('/api/state');
     if (refreshSequence !== stateRefreshSequence) return null;
     currentState = state;
+    renderQueueProgress(currentTicket);
     recordQueueHistory(state);
     if (clearConnectionNotice) {
       hideNotice('connection');
@@ -712,6 +753,19 @@ function renderWaitEstimate(ticket) {
   estimate.textContent = `Estimación orientativa: ${formatDuration(seconds)}. Puede variar con el ritmo de admisión.`;
 }
 
+function renderQueueProgress(ticket) {
+  const progressBar = $('#progress-bar');
+  const waiting = currentState?.metrics.waiting;
+  if (ticket?.status !== 'waiting' || !Number.isInteger(ticket.position) || ticket.position < 1 ||
+    !Number.isInteger(waiting) || waiting < ticket.position || waiting < 1) {
+    progressBar.removeAttribute('value');
+    progressBar.removeAttribute('aria-valuetext');
+    return;
+  }
+  progressBar.value = ((waiting - ticket.position + 1) / waiting) * 100;
+  progressBar.setAttribute('aria-valuetext', `Posición ${ticket.position} de ${waiting} en la fila.`);
+}
+
 function renderPermitCountdown(ticket) {
   const countdown = $('#permit-countdown');
   if (ticket?.status !== 'admitted' || !Number.isFinite(ticket.permitExpiresAt)) {
@@ -787,6 +841,7 @@ enterButton.addEventListener('click', async () => {
     if (shouldRestoreFocus) $('#status-message').focus();
   } catch (error) {
     setTextIfChanged('#status-message', error.message);
+    announceTicket(error.message);
     await refreshTicket();
   } finally {
     enterButton.disabled = false;
@@ -802,6 +857,7 @@ leaveButton.addEventListener('click', async () => {
     await refreshState();
   } catch (error) {
     setTextIfChanged('#status-message', error.message);
+    announceTicket(error.message);
     await refreshTicket();
   } finally {
     leaveButton.disabled = false;
@@ -810,8 +866,10 @@ leaveButton.addEventListener('click', async () => {
 
 const settingsForm = $('#settings-form');
 const settingsFeedback = $('#settings-feedback');
+const settingsDisclosure = $('.settings');
 const settingsSubmitButton = settingsForm.querySelector('button[type="submit"]');
 const resetActivityButton = $('#reset-activity');
+const toggleAdminTokenButton = $('#toggle-admin-token');
 const clearAdminTokenButton = $('#clear-admin-token');
 const settingsControls = [...settingsForm.querySelectorAll('input, button')];
 
@@ -831,6 +889,18 @@ clearAdminTokenButton.addEventListener('click', () => {
   adminTokenInput.value = '';
   removeStoredValue('session', 'sala-espera-admin-token');
   showSettingsFeedback('Se olvidó el token guardado en esta pestaña.', 'success');
+});
+
+toggleAdminTokenButton.addEventListener('click', () => {
+  const showToken = adminTokenInput.type === 'password';
+  adminTokenInput.type = showToken ? 'text' : 'password';
+  toggleAdminTokenButton.textContent = showToken ? 'Ocultar token' : 'Mostrar token';
+});
+
+settingsDisclosure.addEventListener('toggle', () => {
+  if (settingsDisclosure.open || adminTokenInput.type !== 'text') return;
+  adminTokenInput.type = 'password';
+  toggleAdminTokenButton.textContent = 'Mostrar token';
 });
 
 settingsForm.addEventListener('input', () => {

@@ -26,7 +26,7 @@
             <input id="activity-id" type="text" maxlength="64" pattern="[A-Za-z0-9._-]{1,64}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="concierto-b" aria-describedby="activity-hint" />
             <button class="button activity-button" type="submit">Abrir</button>
           </div>
-          <p id="activity-hint" class="activity-hint">Deja el campo vacío para volver a la actividad predeterminada.</p>
+          <p id="activity-hint" class="activity-hint">Usa hasta 64 letras, números, puntos, guiones o guiones bajos. Déjalo vacío para volver a la actividad predeterminada.</p>
         </form>
         <div class="activity-share">
           <button id="copy-activity-link" class="activity-copy" type="button">Copiar enlace de esta actividad</button>
@@ -39,6 +39,7 @@
       <section class="queue-card">
         <div class="card-head"><span class="card-label">TU ESTADO</span><span id="status-pill" class="status-pill">SIN TURNO</span></div>
         <p id="app-notice" class="app-notice" role="alert" hidden></p>
+        <p id="ticket-announcement" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></p>
         <div id="empty-state" class="empty-state">
           <div class="ticket-icon" aria-hidden="true">01</div>
           <div><h2>¿Listo para entrar?</h2><p>Únete a la fila y te avisaremos cuando haya sitio.</p></div>
@@ -46,10 +47,10 @@
         <div id="ticket-state" class="ticket-state" hidden>
           <p class="position-caption">TU POSICIÓN EN LA FILA</p>
           <div id="position" class="position">—</div>
-          <p id="status-message" class="status-message" role="status" aria-live="polite" aria-atomic="true" tabindex="-1">Buscando tu turno…</p>
+          <p id="status-message" class="status-message" aria-live="off" tabindex="-1">Buscando tu turno…</p>
           <p id="wait-estimate" class="wait-estimate" hidden></p>
-          <p id="permit-countdown" class="permit-countdown" hidden></p>
-          <div id="progress-track" class="progress-track"><progress id="progress-bar" class="progress-bar" max="100" value="0" aria-label="Progreso aproximado de la fila"></progress></div>
+          <p id="permit-countdown" class="permit-countdown" role="timer" aria-label="Tiempo restante del permiso" aria-live="off" hidden></p>
+          <div id="progress-track" class="progress-track"><progress id="progress-bar" class="progress-bar" max="100" value="0" aria-label="Progreso aproximado dentro de la fila actual"></progress></div>
           <button id="enter-button" class="button button-primary" hidden>Entrar en la actividad <span aria-hidden="true">→</span></button>
           <button id="leave-button" class="button button-cancel" hidden>Salir de la fila</button>
         </div>
@@ -108,12 +109,13 @@
             <label for="admin-token">Token de operador (si está configurado)</label>
             <div class="admin-token-controls">
               <input id="admin-token" type="password" name="adminToken" autocomplete="current-password" />
+              <button id="toggle-admin-token" class="admin-token-toggle" type="button" aria-controls="admin-token">Mostrar token</button>
               <button id="clear-admin-token" class="admin-token-clear" type="button">Olvidar token guardado</button>
             </div>
           </div>
           <button class="button button-secondary" type="submit">Guardar límites</button>
           <button id="reset-activity" class="button settings-reset" type="button">Reiniciar esta actividad</button>
-          <p class="settings-reset-warning">Elimina todos sus turnos y reinicia las métricas. La configuración actual se conserva.</p>
+          <p class="settings-reset-warning">Elimina todos tus turnos y reinicia las métricas. La configuración actual se conserva.</p>
           <p id="settings-feedback" class="settings-feedback" role="status" aria-live="polite" aria-atomic="true" hidden></p>
         </form>
       </details>

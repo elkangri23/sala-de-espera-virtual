@@ -11,6 +11,17 @@
 }
 
 * { box-sizing: border-box; }
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 body {
   margin: 0;
   min-width: 320px;
@@ -49,13 +60,13 @@ body {
 .intro-copy { max-width: 430px; margin: 20px auto 0; color: #b6c5c3; font-size: 15px; line-height: 1.65; }
 .queue-card { position: relative; background: #f4f3ec; color: #162e35; border-radius: 18px; padding: 24px 28px 20px; box-shadow: 0 18px 70px rgba(0, 0, 0, .18); }
 .card-head { display: flex; justify-content: space-between; align-items: center; }
-.card-label { color: #688083; }
-.status-pill { background: #e5e9df; color: #58715b; border-radius: 20px; padding: 7px 10px; font: 500 9px var(--font-mono); letter-spacing: .5px; }
+.card-label { color: #526866; }
+.status-pill { background: #e5e9df; color: #526866; border-radius: 20px; padding: 7px 10px; font: 500 9px var(--font-mono); letter-spacing: .5px; }
 .app-notice { margin: 15px 0 0; padding: 11px 12px; border-radius: 8px; background: #ffebe5; color: #803b2d; font-size: 12px; line-height: 1.5; }
 .empty-state { display: flex; align-items: center; gap: 15px; margin: 29px 0 25px; }
 .ticket-icon { height: 46px; width: 46px; display: grid; place-items: center; border: 1px dashed #9aaea4; border-radius: 13px; font: 500 13px var(--font-mono); color: #52706a; }
 .empty-state h2 { margin: 0 0 5px; font-size: 16px; letter-spacing: -.3px; }
-.empty-state p, .status-message { margin: 0; color: #6b8080; font-size: 13px; line-height: 1.5; }
+.empty-state p, .status-message { margin: 0; color: #526866; font-size: 13px; line-height: 1.5; }
 .button { width: 100%; border: 0; border-radius: 10px; padding: 15px 18px; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; transition: transform .15s, background .15s; }
 .button:hover { transform: translateY(-1px); }
 .button:disabled { opacity: .6; cursor: wait; }
@@ -69,10 +80,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
 .button-primary span { font-size: 19px; color: var(--mint); }
 .button-cancel { margin-top: 10px; background: #e6e8df; color: #536b6b; padding: 11px; }
 .button-cancel:hover { background: #dce1d8; }
-.privacy-note { text-align: center; font-size: 11px; color: #859594; margin: 14px 0 0; }
+.privacy-note { text-align: center; font-size: 11px; color: #526866; margin: 14px 0 0; }
 .privacy-note + .privacy-note { margin-top: 5px; }
 .ticket-state { text-align: center; padding: 29px 0 20px; }
-.position-caption { color: #6b8080; margin: 0; }
+.position-caption { color: #526866; margin: 0; }
 .position { font-size: 76px; font-weight: 600; letter-spacing: -5px; color: #183c43; line-height: 1.1; margin: 7px 0; }
 .status-message { min-height: 20px; }
 .wait-estimate { margin: 9px 0 0; color: #466d63; font-size: 12px; line-height: 1.5; }
@@ -123,9 +134,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
 .admin-token-field { grid-column: 1 / -1; display: grid; gap: 6px; }
 .admin-token-controls { display: flex; align-items: center; gap: 8px; }
 .admin-token-controls input { flex: 1; min-width: 0; }
-.admin-token-clear { flex: 0 0 auto; border: 1px solid #536b70; border-radius: 7px; background: transparent; color: #cbd9d1; padding: 9px 10px; font: inherit; font-size: 11px; cursor: pointer; }
-.admin-token-clear:hover:not(:disabled) { border-color: var(--mint); color: var(--mint); }
-.admin-token-clear:disabled { opacity: .6; cursor: wait; }
+.admin-token-clear, .admin-token-toggle { flex: 0 0 auto; border: 1px solid #536b70; border-radius: 7px; background: transparent; color: #cbd9d1; padding: 9px 10px; font: inherit; font-size: 11px; cursor: pointer; }
+.admin-token-clear:hover:not(:disabled), .admin-token-toggle:hover:not(:disabled) { border-color: var(--mint); color: var(--mint); }
+.admin-token-clear:disabled, .admin-token-toggle:disabled { opacity: .6; cursor: wait; }
 .settings-form .toggle-setting { grid-column: 1 / -1; display: flex; align-items: center; gap: 9px; }
 .settings-form .toggle-setting input { width: auto; accent-color: var(--mint); }
 .button-secondary { grid-column: 1 / -1; background: var(--mint); color: #16343a; padding: 11px; }
@@ -167,4 +178,7 @@ footer { display: flex; justify-content: space-between; color: #809795; font-siz
   .queue-history { padding: 16px 14px 13px; }
   .history-chart { height: 112px; }
   .history-legend { gap: 12px; font-size: 8px; }
+  .admin-token-controls { flex-wrap: wrap; }
+  .admin-token-controls input { flex-basis: 100%; }
+  .admin-token-controls button { flex: 1 1 auto; }
 }

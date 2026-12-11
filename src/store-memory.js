@@ -1,4 +1,5 @@
 import { DEFAULT_TERMINAL_RETENTION_DAYS, terminalRetentionMilliseconds } from './retention.js';
+import { CapacityConflictError, WaitingLimitConflictError } from './settings-validation.js';
 
 const DEFAULT_TERMINAL_RETENTION_MS = terminalRetentionMilliseconds(DEFAULT_TERMINAL_RETENTION_DAYS);
 const TERMINAL_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
@@ -116,8 +117,18 @@ export class MemoryStore {
   }
 
   async updateSettings(values) {
+    const now = Date.now();
+    this.expirePermits(now);
+    const occupied = [...this.tickets.values()].filter((ticket) => ticket.status === 'admitted').length + this.metrics.entered;
+    const waiting = [...this.tickets.values()].filter((ticket) => ticket.status === 'waiting').length;
+    if (values.capacity !== undefined && values.capacity < occupied) {
+      throw new CapacityConflictError(values.capacity, occupied);
+    }
+    if (values.maxWaitingTickets !== undefined && values.maxWaitingTickets < waiting) {
+      throw new WaitingLimitConflictError(values.maxWaitingTickets, waiting);
+    }
     Object.assign(this.config, values);
-    return this.getState(Date.now());
+    return this.getState(now);
   }
 
   async reset() {

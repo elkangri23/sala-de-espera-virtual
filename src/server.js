@@ -7,6 +7,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { MemoryStore } from './store-memory.js';
 import { terminalRetentionMilliseconds } from './retention.js';
 import { formatPrometheusMetrics } from './prometheus.js';
+import { CapacityConflictError, validateSettingsUpdate, WaitingLimitConflictError } from './settings-validation.js';
 import { SECURITY_HEADERS } from './security-headers.js';
 
 const root = fileURLToPath(new URL('../public/', import.meta.url));
@@ -59,6 +60,7 @@ function hasValidAdminToken(request) {
 }
 
 class ClientInputError extends Error {}
+class UnsupportedMediaTypeError extends Error {}
 class EventNotAllowedError extends Error {}
 
 function eventIsAllowed(eventId) {
@@ -79,6 +81,10 @@ async function createStore(eventId) {
 }
 
 async function readJson(request) {
+  const contentType = String(request.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
+  if (contentType !== 'application/json') {
+    throw new UnsupportedMediaTypeError('El content-type debe ser application/json.');
+  }
   if (Number(request.headers['content-length']) > MAX_JSON_BODY_BYTES) {
     request.resume();
     throw new ClientInputError('El cuerpo de la solicitud es demasiado grande.');
@@ -112,13 +118,21 @@ async function serveStatic(pathname, response) {
   try {
     requested = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1));
   } catch {
-    response.writeHead(404, { ...SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' }).end('No encontrado');
+    response.writeHead(404, {
+      ...SECURITY_HEADERS,
+      'content-type': 'text/plain; charset=utf-8',
+      'cache-control': 'no-store',
+    }).end('No encontrado');
     return;
   }
   const file = resolve(publicRoot, requested);
   const relativeFile = relative(publicRoot, file);
   if (relativeFile === '..' || relativeFile.startsWith(`..${sep}`) || isAbsolute(relativeFile)) {
-    response.writeHead(404, { ...SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' }).end('No encontrado');
+    response.writeHead(404, {
+      ...SECURITY_HEADERS,
+      'content-type': 'text/plain; charset=utf-8',
+      'cache-control': 'no-store',
+    }).end('No encontrado');
     return;
   }
   try {
@@ -128,15 +142,24 @@ async function serveStatic(pathname, response) {
     const stream = createReadStream(file);
     stream.once('error', () => {
       if (response.headersSent) response.destroy();
-      else response.writeHead(404, { ...SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' }).end('No encontrado');
+      else response.writeHead(404, {
+        ...SECURITY_HEADERS,
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+      }).end('No encontrado');
     });
     response.writeHead(200, {
       ...SECURITY_HEADERS,
       'content-type': types[extname(file)] ?? 'application/octet-stream',
+      'cache-control': 'no-cache',
     });
     stream.pipe(response);
   } catch {
-    response.writeHead(404, { ...SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' }).end('No encontrado');
+    response.writeHead(404, {
+      ...SECURITY_HEADERS,
+      'content-type': 'text/plain; charset=utf-8',
+      'cache-control': 'no-store',
+    }).end('No encontrado');
   }
 }
 
@@ -265,27 +288,10 @@ async function start() {
           return;
         }
         const body = await readJson(request);
-        const values = {};
-        for (const key of ['capacity', 'admissionsPerSecond', 'permitTtlSeconds', 'maxWaitingTickets', 'waitingTimeoutSeconds']) {
-          if (body[key] !== undefined) {
-            const value = body[key];
-            const minimum = key === 'waitingTimeoutSeconds' ? 60 : 1;
-            const maximum = key === 'maxWaitingTickets' ? 1_000_000 : key === 'waitingTimeoutSeconds' ? 86_400 : 10_000;
-            if (!Number.isInteger(value) || value < minimum || value > maximum) {
-              sendJson(400, { error: `${key} debe ser un entero entre ${minimum} y ${maximum}.` });
-              return;
-            }
-            values[key] = value;
-          }
-        }
-        for (const key of ['paused', 'accepting']) {
-          if (body[key] !== undefined) {
-            if (typeof body[key] !== 'boolean') {
-              sendJson(400, { error: `${key} debe ser true o false.` });
-              return;
-            }
-            values[key] = body[key];
-        }
+        const { values, error } = validateSettingsUpdate(body);
+        if (error) {
+          sendJson(400, { error });
+          return;
         }
         sendJson(200, await store.updateSettings(values));
       } else if (request.method === 'POST' && pathname === '/api/reset') {
@@ -303,10 +309,12 @@ async function start() {
       }
     } catch (error) {
       if (!response.headersSent) {
-        const clientError = error instanceof ClientInputError;
+        const clientError = error instanceof ClientInputError || error instanceof UnsupportedMediaTypeError;
         const forbiddenEvent = error instanceof EventNotAllowedError;
-        if (!clientError && !forbiddenEvent) console.error('Error en la API:', error.message);
-        sendJson(forbiddenEvent ? 403 : clientError ? 400 : 503, {
+        const settingsConflict = error instanceof CapacityConflictError || error instanceof WaitingLimitConflictError;
+        if (!clientError && !forbiddenEvent && !settingsConflict) console.error('Error en la API:', error.message);
+        const clientStatus = error instanceof UnsupportedMediaTypeError ? 415 : 400;
+        sendJson(forbiddenEvent ? 403 : settingsConflict ? 409 : clientError ? clientStatus : 503, {
           error: clientError ? error.message : 'El servicio no está disponible temporalmente.',
         });
       }

@@ -1,0 +1,40 @@
+const INTEGER_LIMITS = {
+  capacity: { minimum: 1, maximum: 10_000 },
+  admissionsPerSecond: { minimum: 1, maximum: 10_000 },
+  permitTtlSeconds: { minimum: 1, maximum: 10_000 },
+  maxWaitingTickets: { minimum: 1, maximum: 1_000_000 },
+  waitingTimeoutSeconds: { minimum: 60, maximum: 86_400 },
+};
+const BOOLEAN_SETTINGS = ['paused', 'accepting'];
+
+export class CapacityConflictError extends Error {
+  constructor(capacity, occupied) {
+    super(`No se puede reducir el aforo a ${capacity}: hay ${occupied} plazas ocupadas.`);
+    this.name = 'CapacityConflictError';
+  }
+}
+
+export class WaitingLimitConflictError extends Error {
+  constructor(limit, waiting) {
+    super(`No se puede reducir el máximo de espera a ${limit}: hay ${waiting} turnos en la cola.`);
+    this.name = 'WaitingLimitConflictError';
+  }
+}
+
+export function validateSettingsUpdate(body) {
+  const values = {};
+  for (const [key, { minimum, maximum }] of Object.entries(INTEGER_LIMITS)) {
+    if (body[key] === undefined) continue;
+    const value = body[key];
+    if (!Number.isInteger(value) || value < minimum || value > maximum) {
+      return { error: `${key} debe ser un entero entre ${minimum} y ${maximum}.` };
+    }
+    values[key] = value;
+  }
+  for (const key of BOOLEAN_SETTINGS) {
+    if (body[key] === undefined) continue;
+    if (typeof body[key] !== 'boolean') return { error: `${key} debe ser true o false.` };
+    values[key] = body[key];
+  }
+  return { values };
+}

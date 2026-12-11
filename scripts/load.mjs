@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
+import { dirname, extname, resolve } from 'node:path';
 
 const options = await parseArgs(process.argv.slice(2));
 const MAX_FAILURE_DETAILS = 25;
@@ -9,12 +11,18 @@ const runStartedAt = performance.now();
 const runStartedIso = new Date().toISOString();
 const interruptionController = new AbortController();
 let interrupted = false;
+let interruptedBy = null;
 let currentPhase = 'inicialización';
 
-process.once('SIGINT', () => {
+function handleInterruption(signal) {
+  if (interrupted) return;
   interrupted = true;
+  interruptedBy = signal;
   interruptionController.abort();
-});
+}
+
+process.once('SIGINT', () => handleInterruption('SIGINT'));
+process.once('SIGTERM', () => handleInterruption('SIGTERM'));
 
 const virtualUsers = Array.from({ length: options.users }, (_, index) => ({
   clientId: randomUUID(),
@@ -216,8 +224,10 @@ const byPhase = samples.reduce((groups, sample) => {
 const elapsedSeconds = Math.max((performance.now() - runStartedAt) / 1000, 0.001);
 
 const report = {
+  schemaVersion: 1,
+  generatedAt: new Date().toISOString(),
   status: interrupted ? 'partial' : 'complete',
-  ...(interrupted ? { interruption: { phase: currentPhase, at: new Date().toISOString() } } : {}),
+  ...(interrupted ? { interruption: { signal: interruptedBy, phase: currentPhase, at: new Date().toISOString() } } : {}),
   runner: {
     nodeVersion: process.version,
     platform: process.platform,
@@ -311,6 +321,7 @@ const report = {
   server: { before, after },
   failures: failedSamples.slice(0, MAX_FAILURE_DETAILS),
   failuresTruncated: failedSamples.length > MAX_FAILURE_DETAILS,
+  failuresOmitted: Math.max(0, failedSamples.length - MAX_FAILURE_DETAILS),
 };
 
 const failedChecks = [
@@ -330,9 +341,24 @@ report.validation = {
   failedChecks,
 };
 
-console.log(JSON.stringify(report, null, 2));
-if (interrupted) process.exitCode = 130;
-else if (!report.validation.passed) process.exitCode = 1;
+const serializedReport = `${JSON.stringify(report, null, 2)}\n`;
+let outputWriteFailed = false;
+if (options.output) {
+  const outputPath = resolve(options.output);
+  const extension = extname(outputPath);
+  const markdownPath = `${extension ? outputPath.slice(0, -extension.length) : outputPath}.md`;
+  try {
+    await writeArtifact(outputPath, serializedReport);
+    await writeArtifact(markdownPath, renderMarkdown(report));
+    console.error(`Informes ${interrupted ? 'parciales' : 'guardados'} en ${outputPath} y ${markdownPath}`);
+  } catch (error) {
+    console.error(`No se pudieron guardar los informes en ${outputPath}: ${error.message}`);
+    outputWriteFailed = true;
+  }
+}
+process.stdout.write(serializedReport);
+if (interrupted) process.exitCode = interruptedBy === 'SIGTERM' ? 143 : 130;
+else if (outputWriteFailed || !report.validation.passed) process.exitCode = 1;
 
 async function parseArgs(args) {
   const config = {
@@ -349,8 +375,9 @@ async function parseArgs(args) {
     maxWaitSeconds: null,
     enterAdmitted: false,
     retryEnter: false,
+    output: null,
   };
-  const mapping = { '--url': 'url', '--event': 'eventId', '--users': 'users', '--concurrency': 'concurrency', '--polls': 'polls', '--pause-ms': 'pauseMs', '--request-timeout-ms': 'requestTimeoutMs', '--max-wait-seconds': 'maxWaitSeconds' };
+  const mapping = { '--url': 'url', '--event': 'eventId', '--users': 'users', '--concurrency': 'concurrency', '--polls': 'polls', '--pause-ms': 'pauseMs', '--request-timeout-ms': 'requestTimeoutMs', '--max-wait-seconds': 'maxWaitSeconds', '--out': 'output' };
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === '--allow-full') {
       config.allowFull = true;
@@ -390,6 +417,7 @@ async function parseArgs(args) {
         '  --allow-closed             Acepta rechazos HTTP 409 por cola cerrada',
         '  --enter-admitted           Consume los permisos observados como admitidos',
         '  --retry-enter              Repite cada consumo exitoso y comprueba su idempotencia',
+        '  --out ARCHIVO.json         Guarda JSON y Markdown con el mismo nombre base',
         '  --progress                 Muestra el avance en stderr',
         '  -h, --help                 Muestra esta ayuda',
       ].join('\n')}\n`, resolve));
@@ -398,7 +426,7 @@ async function parseArgs(args) {
     const key = mapping[args[index]];
     if (!key || args[index + 1] === undefined) throw new Error(`Opción desconocida o sin valor: ${args[index]}`);
     const value = args[++index];
-    config[key] = ['url', 'eventId'].includes(key) ? value : Number(value);
+    config[key] = ['url', 'eventId', 'output'].includes(key) ? value : Number(value);
   }
   if (!Number.isInteger(config.users) || config.users < 1 || config.users > 10_000) throw new Error('--users debe estar entre 1 y 10000.');
   if (!Number.isInteger(config.concurrency) || config.concurrency < 1 || config.concurrency > 500) throw new Error('--concurrency debe estar entre 1 y 500.');
@@ -410,6 +438,9 @@ async function parseArgs(args) {
   }
   if (config.eventId !== null && !/^[a-zA-Z0-9._-]{1,64}$/.test(config.eventId)) {
     throw new Error('--event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).');
+  }
+  if (config.output && extname(config.output).toLowerCase() === '.md') {
+    throw new Error('--out debe apuntar a un archivo JSON, no a un archivo .md.');
   }
   try {
     const parsedUrl = new URL(config.url);
@@ -447,4 +478,78 @@ function delay(milliseconds) {
     }
     interruptionController.signal.addEventListener('abort', finish, { once: true });
   });
+}
+
+async function writeArtifact(path, contents) {
+  const temporaryPath = `${path}.tmp-${randomUUID()}`;
+  try {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(temporaryPath, contents, 'utf8');
+    await rename(temporaryPath, path);
+  } catch (error) {
+    await rm(temporaryPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+function renderMarkdown(report) {
+  const check = (applicable, passed) => !applicable ? 'No aplica' : passed ? 'Correcto' : 'Revisar';
+  const cell = (value) => String(value ?? '—').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('|', '\\|').replace(/[\r\n]+/g, ' ');
+  const stateMetric = (state, name) => state?.metrics?.[name] ?? '—';
+  const stateRows = [
+    ['En espera', (state) => stateMetric(state, 'waiting')],
+    ['Ocupación / aforo', (state) => state?.metrics && state?.config ? `${state.metrics.occupied}/${state.config.capacity}` : '—'],
+    ['Admitidos con permiso vigente', (state) => stateMetric(state, 'admitted')],
+    ['Permisos consumidos', (state) => stateMetric(state, 'entered')],
+    ['Caducados', (state) => stateMetric(state, 'expired')],
+    ['Cancelados', (state) => stateMetric(state, 'cancelled')],
+    ['Rechazos por cola llena', (state) => stateMetric(state, 'rejectedFull')],
+    ['Rechazos por cola cerrada', (state) => stateMetric(state, 'rejectedClosed')],
+  ].map(([label, value]) => `| ${label} | ${value(report.server.before)} | ${value(report.server.after)} |`).join('\n');
+  const phaseRows = Object.entries(report.requests.byPhase).map(([phase, metrics]) =>
+    `| ${cell(phase)} | ${metrics.total} | ${metrics.unsuccessful} | ${metrics.non2xx} | ${metrics.timedOut} | ${metrics.p95LatencyMs} |`).join('\n');
+  const failureRows = report.failures.map((failure) =>
+    `| ${cell(failure.phase)} | ${cell(failure.visitor)} | ${cell(failure.operation)} | ${cell(failure.status)} | ${cell((failure.responseError ?? failure.error ?? 'Sin detalle').slice(0, 200))} |`).join('\n');
+  const entryRows = report.scenario.enterAdmitted
+    ? `| Consumo del permiso | ${check(report.checks.admittedTicketEntryCheckApplicable, report.checks.admittedTicketEntryCheckPassed)} |\n`
+    : '';
+  const retryRows = report.scenario.retryEnter
+    ? `| Reintento idempotente de /enter | ${check(report.checks.admittedTicketEntryRetryCheckApplicable, report.checks.admittedTicketEntryRetryCheckPassed)} |\n`
+    : '';
+  const waitRows = report.scenario.maxWaitSeconds === null
+    ? ''
+    : `| p95 de espera ≤ ${report.scenario.maxWaitSeconds} s | ${check(report.checks.admissionWaitLimitApplicable, report.checks.admissionWaitLimitPassed)} |\n`;
+  return `# Informe de carga\n\n` +
+    `Estado: ${report.status === 'partial' ? 'parcial' : 'completo'}\n\n` +
+    `Generado: ${report.generatedAt}\n\n` +
+    `${report.interruption ? `Interrumpido por ${cell(report.interruption.signal)} durante: ${cell(report.interruption.phase)}\n\n` : ''}` +
+    `Actividad: ${cell(report.scenario.eventId ?? 'predeterminada')}\n\n` +
+    `Endpoint: <${report.scenario.url}>\n\n` +
+    `Escenario: ${report.scenario.virtualUsers} visitantes, concurrencia ${report.scenario.concurrency}, ` +
+    `${report.scenario.statusPollsPerUser} sondeos por visitante; duración ${report.scenario.durationSeconds} s.\n\n` +
+    `Generador: Node ${report.runner.nodeVersion}, ${report.runner.platform}/${report.runner.architecture}, ` +
+    `paralelismo estimado ${report.runner.availableParallelismEstimate}.\n\n` +
+    `## Solicitudes\n\n` +
+    `| Total | Correctas | Fallidas | Fuera de 2xx | Timeouts | Solicitudes/s |\n|---:|---:|---:|---:|---:|---:|\n` +
+    `| ${report.requests.total} | ${report.requests.successful} | ${report.requests.failed} | ${report.requests.non2xx} | ${report.requests.timedOut} | ${report.requests.requestsPerSecond} |\n\n` +
+    `Latencia (ms): media ${report.requests.latencyMs.average}, p50 ${report.requests.latencyMs.p50}, ` +
+    `p95 ${report.requests.latencyMs.p95}, máxima ${report.requests.latencyMs.max}.\n\n` +
+    `Admisión observada: ${report.checks.visitorsObservedAsAdmitted} turnos; espera media ${report.admissionWaitMs.average ?? '—'} ms, ` +
+    `p50 ${report.admissionWaitMs.p50 ?? '—'} ms y p95 ${report.admissionWaitMs.p95 ?? '—'} ms.\n\n` +
+    `## Estado de la actividad\n\n` +
+    `| Métrica | Antes | Después |\n|---|---:|---:|\n` +
+    `${stateRows}\n\n` +
+    `## Solicitudes por fase\n\n` +
+    `| Fase | Total | Fallidas | Fuera de 2xx | Timeouts | p95 (ms) |\n|---|---:|---:|---:|---:|---:|\n` +
+    `${phaseRows || '| — | 0 | 0 | 0 | 0 | — |'}\n\n` +
+    `## Comprobaciones\n\n` +
+    `| Comprobación | Resultado |\n|---|---|\n` +
+    `| Reintento idempotente de alta | ${check(true, report.checks.idempotencyPassed)} |\n` +
+    `| Aforo | ${check(true, report.checks.capacityInvariantPassed)} |\n` +
+    `| Límite de espera | ${check(true, report.checks.waitingLimitInvariantPassed)} |\n` +
+    `| Ritmo de admisión | ${check(report.checks.admissionRateCheckApplicable, report.checks.observedAdmissionRatePassed && report.checks.observedAdmissionRateSampled)} |\n` +
+    `${waitRows}${entryRows}${retryRows}` +
+    `| Validación global | ${check(true, report.validation.passed)} |\n\n` +
+    `## Fallos${report.failuresTruncated ? ` (se muestran ${report.failures.length} de ${report.requests.failed}; ${report.failuresOmitted} detalles omitidos)` : ''}\n\n` +
+    `${failureRows ? `| Fase | Visitante | Operación | HTTP | Detalle |\n|---|---|---|---:|---|\n${failureRows}\n` : 'Sin fallos registrados en la muestra.'}\n`;
 }

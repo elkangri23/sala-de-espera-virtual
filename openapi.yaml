@@ -95,6 +95,8 @@ paths:
                 $ref: '#/components/schemas/Ticket'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '403':
           $ref: '#/components/responses/ForbiddenActivity'
         '409':
@@ -216,6 +218,7 @@ paths:
         se permiten turnos nuevos; cambiarlo a `false` no afecta turnos activos.
         `maxWaitingTickets` limita los tickets que siguen esperando.
         `waitingTimeoutSeconds` caduca turnos en espera tras ese periodo sin consultas del visitante.
+        `capacity` y `maxWaitingTickets` no se pueden reducir por debajo de la ocupación o la cola actuales.
         Si `ADMIN_TOKEN` está configurado, se exige autenticación Bearer.
       security:
         - bearerAuth: []
@@ -237,8 +240,16 @@ paths:
                 $ref: '#/components/schemas/State'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: El aforo o el máximo de espera solicitado está por debajo de la ocupación o la cola actuales.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '403':
           $ref: '#/components/responses/ForbiddenActivity'
         '503':
@@ -318,6 +329,12 @@ components:
   responses:
     BadRequest:
       description: Parámetro, identificador o cuerpo no válido; los cuerpos JSON aceptan hasta 16 KiB.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UnsupportedMediaType:
+      description: El cuerpo debe enviarse con Content-Type application/json.
       content:
         application/json:
           schema:

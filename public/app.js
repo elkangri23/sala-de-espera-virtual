@@ -64,6 +64,7 @@ let pollTimer = null;
 let pollInFlight = false;
 let pollRequested = false;
 let joinInFlight = false;
+let permitCountdownTimer = null;
 const MAX_HISTORY_POINTS = 60;
 const queueHistory = loadQueueHistory();
 
@@ -374,9 +375,23 @@ async function request(path, options = {}) {
       headers: { 'content-type': 'application/json', ...extraHeaders },
       signal: controller.signal,
     });
-    const body = await response.json();
+    const responseText = await response.text();
+    let body = null;
+    try {
+      body = JSON.parse(responseText);
+    } catch {
+      // Algunos proxies devuelven HTML o texto cuando el servicio falla.
+    }
     if (!response.ok) {
-      const error = new Error(body.error || 'No se pudo completar la solicitud.');
+      const message = typeof body?.error === 'string' && body.error.trim()
+        ? body.error.trim()
+        : `El servicio respondió con el código HTTP ${response.status}.`;
+      const error = new Error(message);
+      error.status = response.status;
+      throw error;
+    }
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      const error = new Error('El servicio devolvió una respuesta JSON no válida.');
       error.status = response.status;
       throw error;
     }
@@ -404,6 +419,7 @@ function clearCurrentTicket() {
   enterButton.hidden = true;
   leaveButton.hidden = true;
   $('#wait-estimate').hidden = true;
+  renderPermitCountdown(null);
   updateJoinControl();
   if (wasTicketActionFocused) joinButton.focus();
 }
@@ -449,6 +465,7 @@ function setTicket(ticket, { clearConnectionNotice = true, fromRefresh = false }
   };
   setTextIfChanged('#status-message', messages[ticket.status]);
   renderWaitEstimate(ticket);
+  renderPermitCountdown(ticket);
   $('#progress-track').hidden = ticket.status !== 'waiting';
   const progressBar = $('#progress-bar');
   if (hasPosition) progressBar.value = Math.max(3, 100 / ticket.position);
@@ -695,6 +712,30 @@ function renderWaitEstimate(ticket) {
   estimate.textContent = `Estimación orientativa: ${formatDuration(seconds)}. Puede variar con el ritmo de admisión.`;
 }
 
+function renderPermitCountdown(ticket) {
+  const countdown = $('#permit-countdown');
+  if (ticket?.status !== 'admitted' || !Number.isFinite(ticket.permitExpiresAt)) {
+    countdown.textContent = '';
+    countdown.hidden = true;
+    delete countdown.dataset.urgent;
+    clearInterval(permitCountdownTimer);
+    permitCountdownTimer = null;
+    return;
+  }
+  const secondsRemaining = Math.max(0, Math.ceil((ticket.permitExpiresAt - Date.now()) / 1000));
+  countdown.dataset.urgent = String(secondsRemaining <= 10);
+  countdown.textContent = secondsRemaining > 0
+    ? `Caduca en aproximadamente ${secondsRemaining} ${secondsRemaining === 1 ? 'segundo' : 'segundos'}.`
+    : 'Vencimiento inminente; el estado se actualizará automáticamente.';
+  countdown.hidden = false;
+  if (secondsRemaining === 0) {
+    clearInterval(permitCountdownTimer);
+    permitCountdownTimer = null;
+  } else if (permitCountdownTimer === null) {
+    permitCountdownTimer = setInterval(() => renderPermitCountdown(currentTicket), 1000);
+  }
+}
+
 function formatDuration(seconds) {
   if (seconds < 60) return `unos ${seconds} s`;
   if (seconds >= 3600) {
@@ -867,7 +908,13 @@ settingsForm.addEventListener('submit', async (event) => {
       stateAvailable ? 'success' : 'error',
     );
   } catch (error) {
-    showSettingsFeedback(`No se pudo guardar: ${error.message}`, 'error');
+    const stateAvailable = error.status === 409 ? await refreshState() : null;
+    const syncNote = error.status === 409
+      ? stateAvailable === true
+        ? ' Se muestran los límites vigentes.'
+        : ' No se pudo volver a cargar la configuración vigente.'
+      : '';
+    showSettingsFeedback(`No se pudo guardar: ${error.message}${syncNote}`, 'error');
   } finally {
     setSettingsBusy(false);
     settingsSubmitButton.textContent = 'Guardar límites';

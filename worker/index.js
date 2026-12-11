@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { terminalRetentionMilliseconds } from '../src/retention.js';
 import { formatPrometheusMetrics } from '../src/prometheus.js';
+import { CapacityConflictError, validateSettingsUpdate, WaitingLimitConflictError } from '../src/settings-validation.js';
 import { SECURITY_HEADERS } from '../src/security-headers.js';
 
 const DEFAULTS = {
@@ -27,11 +28,21 @@ const CONFIG_ENV = {
 };
 
 class ClientInputError extends Error {}
+class UnsupportedMediaTypeError extends Error {}
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith('/api/')) return withSecurityHeaders(await env.ASSETS.fetch(request));
+    if (!url.pathname.startsWith('/api/')) {
+      const assetResponse = await env.ASSETS.fetch(request);
+      const headers = new Headers(assetResponse.headers);
+      headers.set('cache-control', assetResponse.ok ? 'no-cache' : 'no-store');
+      return withSecurityHeaders(new Response(assetResponse.body, {
+        status: assetResponse.status,
+        statusText: assetResponse.statusText,
+        headers,
+      }));
+    }
 
     const requestedEventId = url.searchParams.get('event');
     const eventId = requestedEventId === null ? (env.EVENT_ID || 'demo') : requestedEventId;
@@ -182,26 +193,28 @@ export class QueueDurableObject extends DurableObject {
       }
       if (request.method === 'PATCH' && path === '/api/settings') {
         const body = await readJson(request);
-        const values = {};
-        for (const name of Object.keys(DEFAULTS)) {
-          if (body[name] === undefined) continue;
-          if (['paused', 'accepting'].includes(name)) {
-            if (typeof body[name] !== 'boolean') {
-              return sendJson(400, { error: `${name} debe ser true o false.` });
-            }
-            values[name] = body[name] ? 1 : 0;
-            continue;
-          }
-          const value = body[name];
-          const minimum = name === 'waitingTimeoutSeconds' ? 60 : 1;
-          const maximum = name === 'maxWaitingTickets' ? 1_000_000 : name === 'waitingTimeoutSeconds' ? 86_400 : 10_000;
-          if (!Number.isInteger(value) || value < minimum || value > maximum) {
-            return sendJson(400, { error: `${name} debe ser un entero entre ${minimum} y ${maximum}.` });
-          }
-          values[name] = value;
+        const { values, error } = validateSettingsUpdate(body);
+        if (error) return sendJson(400, { error });
+        this.expirePermits(Date.now());
+        const admitted = this.ctx.storage.sql.exec(
+          `SELECT COUNT(*) AS count FROM tickets WHERE status = 'admitted'`,
+        ).one().count;
+        const occupied = admitted + this.counter('entered');
+        const waiting = this.ctx.storage.sql.exec(
+          `SELECT COUNT(*) AS count FROM tickets WHERE status = 'waiting'`,
+        ).one().count;
+        if (values.capacity !== undefined && values.capacity < occupied) {
+          throw new CapacityConflictError(values.capacity, occupied);
+        }
+        if (values.maxWaitingTickets !== undefined && values.maxWaitingTickets < waiting) {
+          throw new WaitingLimitConflictError(values.maxWaitingTickets, waiting);
         }
         for (const [name, value] of Object.entries(values)) {
-          this.ctx.storage.sql.exec('UPDATE config SET value = ? WHERE name = ?', value, name);
+          this.ctx.storage.sql.exec(
+            'UPDATE config SET value = ? WHERE name = ?',
+            typeof value === 'boolean' ? Number(value) : value,
+            name,
+          );
         }
         await this.scheduleNext(Date.now());
         return sendJson(200, await this.getState(Date.now()));
@@ -218,7 +231,11 @@ export class QueueDurableObject extends DurableObject {
       }
       return sendJson(404, { error: 'Ruta no encontrada.' });
     } catch (error) {
+      if (error instanceof UnsupportedMediaTypeError) return sendJson(415, { error: error.message });
       if (error instanceof ClientInputError) return sendJson(400, { error: error.message });
+      if (error instanceof CapacityConflictError || error instanceof WaitingLimitConflictError) {
+        return sendJson(409, { error: error.message });
+      }
       console.error('Error en Durable Object:', error.message);
       return sendJson(503, { error: 'El servicio no está disponible temporalmente.' });
     } finally {
@@ -513,6 +530,10 @@ export class QueueDurableObject extends DurableObject {
 }
 
 async function readJson(request) {
+  const contentType = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+  if (contentType !== 'application/json') {
+    throw new UnsupportedMediaTypeError('El content-type debe ser application/json.');
+  }
   if (Number(request.headers.get('content-length')) > MAX_JSON_BODY_BYTES) {
     await request.body?.cancel().catch(() => {});
     throw new ClientInputError('El cuerpo de la solicitud es demasiado grande.');

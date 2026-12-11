@@ -1,5 +1,6 @@
 import { createClient } from 'redis';
 import { DEFAULT_TERMINAL_RETENTION_DAYS, terminalRetentionMilliseconds } from './retention.js';
+import { CapacityConflictError, WaitingLimitConflictError } from './settings-validation.js';
 
 const DEFAULT_TERMINAL_RETENTION_MS = terminalRetentionMilliseconds(DEFAULT_TERMINAL_RETENTION_DAYS);
 const TERMINAL_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
@@ -257,6 +258,22 @@ redis.call('HSET', KEYS[#KEYS],
 return 1
 `;
 
+const UPDATE_SETTINGS = `
+local values = cjson.decode(ARGV[1])
+if values.capacity then
+  local occupied = redis.call('ZCARD', KEYS[2]) + tonumber(redis.call('HGET', KEYS[3], 'entered') or '0')
+  if tonumber(values.capacity) < occupied then return {'capacity_conflict', tostring(occupied)} end
+end
+if values.maxWaitingTickets then
+  local waiting = redis.call('ZCARD', KEYS[4])
+  if tonumber(values.maxWaitingTickets) < waiting then return {'waiting_limit_conflict', tostring(waiting)} end
+end
+for key, value in pairs(values) do
+  redis.call('HSET', KEYS[1], key, tostring(value))
+end
+return {'ok', '0'}
+`;
+
 export class RedisStore {
   constructor({ url, eventId, defaultConfig, terminalRetentionMs = DEFAULT_TERMINAL_RETENTION_MS }) {
     this.client = createClient({ url });
@@ -364,9 +381,13 @@ export class RedisStore {
   }
 
   async updateSettings(values) {
-    if (Object.keys(values).length) {
-      await this.client.hSet(this.keys.config, Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)])));
-    }
+    await this.expirePermits(Date.now());
+    const [status, occupied] = await this.client.eval(UPDATE_SETTINGS, {
+      keys: [this.keys.config, this.keys.permits, this.keys.metrics, this.keys.waiting],
+      arguments: [JSON.stringify(values)],
+    });
+    if (status === 'capacity_conflict') throw new CapacityConflictError(values.capacity, Number(occupied));
+    if (status === 'waiting_limit_conflict') throw new WaitingLimitConflictError(values.maxWaitingTickets, Number(occupied));
     return this.getState(Date.now());
   }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { dirname, extname, resolve } from 'node:path';
 
@@ -36,11 +36,17 @@ const scenario = {
 const runs = [];
 let activeLoadProcess = null;
 let interrupted = false;
+let interruptedBy = null;
 
-process.once('SIGINT', () => {
+function handleInterruption(signal) {
+  if (interrupted) return;
   interrupted = true;
+  interruptedBy = signal;
   activeLoadProcess?.kill('SIGTERM');
-});
+}
+
+process.once('SIGINT', () => handleInterruption('SIGINT'));
+process.once('SIGTERM', () => handleInterruption('SIGTERM'));
 
 for (let index = 0; index < options.repeats; index += 1) {
   const repetition = index + 1;
@@ -49,16 +55,24 @@ for (let index = 0; index < options.repeats; index += 1) {
   const results = {};
   let failedArchitecture = null;
   try {
-    if (interrupted) throw new Error('Comparación interrumpida por Ctrl+C.');
+    if (interrupted) throw new Error(`Comparación interrumpida por ${interruptedBy}.`);
     for (const architecture of order) {
+      if (interrupted) throw new Error(`Comparación interrumpida por ${interruptedBy}.`);
       failedArchitecture = architecture;
       console.error(`Repetición ${repetition}/${options.repeats}: ejecutando ${architecture} en ${eventId}…`);
       const url = architecture === 'traditional' ? options.traditionalUrl : options.edgeUrl;
       results[architecture] = await runLoad(url, eventId);
+      if (interrupted) {
+        if (results[architecture].status !== 'partial') failedArchitecture = null;
+        throw new Error(`Comparación interrumpida por ${interruptedBy}.`);
+      }
+      failedArchitecture = null;
     }
   } catch (error) {
     const partial = {
+      schemaVersion: 1,
       status: 'partial',
+      ...(interrupted ? { interruption: { signal: interruptedBy } } : {}),
       startedAt: comparisonStartedAt.toISOString(),
       generatedAt: new Date().toISOString(),
       durationSeconds: Math.round((performance.now() - comparisonStartedClock) / 10) / 100,
@@ -69,10 +83,11 @@ for (let index = 0; index < options.repeats; index += 1) {
         repetition,
         eventId,
         order,
-        completedArchitectures: Object.keys(results),
+        completedArchitectures: Object.keys(results).filter((architecture) => results[architecture].status !== 'partial'),
+        partialArchitectures: Object.keys(results).filter((architecture) => results[architecture].status === 'partial'),
         failedArchitecture,
         results,
-        error: interrupted ? 'Comparación interrumpida por Ctrl+C.' : error instanceof Error ? error.message : String(error),
+        error: interrupted ? `Comparación interrumpida por ${interruptedBy}.` : error instanceof Error ? error.message : String(error),
       },
     };
     let checkpointMessage = '';
@@ -80,17 +95,18 @@ for (let index = 0; index < options.repeats; index += 1) {
       const outputPath = resolve(options.output);
       const extension = extname(outputPath);
       const partialPath = `${extension ? outputPath.slice(0, -extension.length) : outputPath}.partial-${randomUUID().slice(0, 8)}.json`;
+      const partialMarkdownPath = `${partialPath.slice(0, -extname(partialPath).length)}.md`;
       try {
-        await mkdir(dirname(partialPath), { recursive: true });
-        await writeFile(partialPath, `${JSON.stringify(partial, null, 2)}\n`, 'utf8');
-        checkpointMessage = ` Informe parcial guardado en ${partialPath}.`;
+        await writeArtifact(partialPath, `${JSON.stringify(partial, null, 2)}\n`);
+        await writeArtifact(partialMarkdownPath, renderPartialMarkdown(partial));
+        checkpointMessage = ` Informes parciales guardados en ${partialPath} y ${partialMarkdownPath}.`;
       } catch (checkpointError) {
         checkpointMessage = ` No se pudo guardar el informe parcial: ${checkpointError.message}`;
       }
     }
     if (interrupted) {
-      console.error(`Comparación interrumpida por Ctrl+C.${checkpointMessage}`);
-      process.exit(130);
+      console.error(`Comparación interrumpida por ${interruptedBy}.${checkpointMessage}`);
+      process.exit(interruptedBy === 'SIGTERM' ? 143 : 130);
     }
     throw new Error(`Falló la repetición ${repetition} en ${failedArchitecture}: ${error instanceof Error ? error.message : String(error)}.${checkpointMessage}`, { cause: error });
   }
@@ -101,6 +117,8 @@ const traditional = aggregateLoads(runs.map((run) => run.traditional));
 const edge = aggregateLoads(runs.map((run) => run.edge));
 
 const report = {
+  schemaVersion: 1,
+  status: 'complete',
   startedAt: comparisonStartedAt.toISOString(),
   generatedAt: new Date().toISOString(),
   durationSeconds: Math.round((performance.now() - comparisonStartedClock) / 10) / 100,
@@ -143,9 +161,8 @@ if (options.output) {
   const outputPath = resolve(options.output);
   const extension = extname(outputPath);
   const markdownPath = extension ? `${outputPath.slice(0, -extension.length)}.md` : `${outputPath}.md`;
-  await mkdir(dirname(outputPath), { recursive: true });
-  await writeFile(outputPath, `${serialized}\n`, 'utf8');
-  await writeFile(markdownPath, renderMarkdown(report), 'utf8');
+  await writeArtifact(outputPath, `${serialized}\n`);
+  await writeArtifact(markdownPath, renderMarkdown(report));
   console.error(`Informes guardados en ${outputPath} y ${markdownPath}`);
 }
 console.log(serialized);
@@ -441,11 +458,63 @@ function checksPassed(report) {
   return report.validation.passed;
 }
 
+async function writeArtifact(path, contents) {
+  const temporaryPath = `${path}.tmp-${randomUUID()}`;
+  try {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(temporaryPath, contents, 'utf8');
+    await rename(temporaryPath, path);
+  } catch (error) {
+    await rm(temporaryPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+function renderPartialMarkdown(report) {
+  const cell = (value) => String(value ?? '—').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('|', '\\|').replace(/[\r\n]+/g, ' ');
+  const architectures = ['traditional', 'edge'];
+  const architectureName = { traditional: 'Node + Redis', edge: 'Worker + DO' };
+  const rows = report.completedRuns.flatMap((run) => architectures
+    .filter((architecture) => run[architecture])
+    .map((architecture) => ({ repetition: run.repetition, eventId: run.eventId, architecture, result: run[architecture] })));
+  rows.push(...architectures
+    .filter((architecture) => report.incompleteRun.results[architecture])
+    .map((architecture) => ({
+      repetition: report.incompleteRun.repetition,
+      eventId: report.incompleteRun.eventId,
+      architecture,
+      result: report.incompleteRun.results[architecture],
+    })));
+  const resultRows = rows.map(({ repetition, eventId, architecture, result }) =>
+    `| ${repetition} | ${cell(eventId)} | ${architectureName[architecture]} | ${result.status === 'partial' ? 'Parcial' : 'Completo'} | ${result.requests.requestsPerSecond} | ${result.requests.latencyMs.p95} | ${result.requests.failed} | ${result.scenario.durationSeconds} |`).join('\n');
+  const failedArchitecture = architectureName[report.incompleteRun.failedArchitecture] ?? report.incompleteRun.failedArchitecture ?? '—';
+  return `# Comparación parcial de arquitecturas\n\n` +
+    `Estado: ${report.status}\n\n` +
+    `${report.interruption ? `Señal recibida: ${cell(report.interruption.signal)}\n\n` : ''}` +
+    `Inicio: ${report.startedAt}\n\n` +
+    `Generado: ${report.generatedAt}\n\n` +
+    `Duración total: ${report.durationSeconds} s\n\n` +
+    `Prefijo de actividades: ${cell(report.scenario.eventPrefix)}\n\n` +
+    `Endpoints: Node + Redis <${cell(report.scenario.traditionalUrl)}>; Worker + DO <${cell(report.scenario.edgeUrl)}>。\n\n` +
+    `Escenario: ${report.scenario.virtualUsers} visitantes, concurrencia ${report.scenario.concurrency}, ` +
+    `${report.scenario.statusPollsPerUser} sondeos por visitante, ${report.scenario.repetitions} repeticiones; ` +
+    `timeout ${report.scenario.requestTimeoutMs} ms, permisos admitidos ${report.scenario.enterAdmitted ? 'sí' : 'no'}, ` +
+    `reintento de /enter ${report.scenario.retryEnter ? 'sí' : 'no'}.\n\n` +
+    `Generador: Node ${report.runner.nodeVersion}, ${report.runner.platform}/${report.runner.architecture}, ` +
+    `paralelismo estimado ${report.runner.availableParallelismEstimate}.\n\n` +
+    `Repeticiones completas: ${report.completedRuns.length}\n\n` +
+    `Punto de interrupción: repetición ${report.incompleteRun.repetition}, ${cell(failedArchitecture)}.\n\n` +
+    `Detalle: ${cell(report.incompleteRun.error)}\n\n` +
+    `## Resultados disponibles\n\n` +
+    `| Repetición | Actividad | Arquitectura | Estado | Solicitudes/s | p95 (ms) | Fallos | Duración (s) |\n|---:|---|---|---|---:|---:|---:|---:|\n` +
+    `${resultRows || '| — | — | — | — | — | — | — | — |'}\n`;
+}
+
 function renderMarkdown(report) {
   const row = (label, metric) => `| ${label} | ${metric.traditional ?? '—'} | ${metric.edge ?? '—'} | ${metric.changePercent === null ? '—' : `${metric.changePercent}%`} |`;
   const formatRange = (value) => value?.min === null || !value ? '—' : `${value.min}–${value.max}`;
   const check = (value) => value ? 'Correcto' : 'Revisar';
-  const markdownCell = (value) => String(value ?? '—').replaceAll('|', '\\|').replace(/[\r\n]+/g, ' ');
+  const markdownCell = (value) => String(value ?? '—').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('|', '\\|').replace(/[\r\n]+/g, ' ');
   const rateCheck = (checks) => checks.admissionRateCheckApplicable
     ? check(checks.observedAdmissionRatePassed && checks.observedAdmissionRateSampled)
     : 'No aplica';
@@ -497,6 +566,7 @@ function renderMarkdown(report) {
       `${allFailures.length > maxMarkdownFailures ? `Se muestran ${maxMarkdownFailures} de ${allFailures.length} fallos; consulta el JSON para el resto.\n\n` : ''}`
     : '';
   return `# Comparación de arquitecturas\n\n` +
+    `Estado: ${report.status === 'partial' ? 'parcial' : 'completo'}\n\n` +
     `Inicio: ${report.startedAt}\n\n` +
     `Generado: ${report.generatedAt}\n\n` +
     `Duración total: ${report.durationSeconds} s\n\n` +

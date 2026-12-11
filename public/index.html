@@ -59,6 +59,9 @@
 
       <section class="stats" aria-label="Estado de la sala">
         <div class="stat"><span class="stat-value" id="waiting-count">—</span><span class="stat-label">ESPERANDO</span></div>
+        <div class="stat"><span class="stat-value" id="oldest-wait-count">—</span><span class="stat-label">ESPERA MÁS ANTIGUA</span></div>
+        <div class="stat"><span class="stat-value" id="full-rejections-count">—</span><span class="stat-label">RECHAZOS POR COLA LLENA</span></div>
+        <div class="stat"><span class="stat-value" id="closed-rejections-count">—</span><span class="stat-label">RECHAZOS POR CIERRE</span></div>
         <div class="stat"><span class="stat-value" id="admitted-count">—</span><span class="stat-label">ADMITIDOS</span></div>
         <div class="stat"><span class="stat-value" id="expired-count">—</span><span class="stat-label">CADUCADOS</span></div>
         <div class="stat"><span class="stat-value" id="cancelled-count">—</span><span class="stat-label">SALIERON</span></div>
@@ -70,7 +73,7 @@
       <section class="queue-history" aria-labelledby="queue-history-title">
         <div class="history-head">
           <div><p class="eyebrow">ÚLTIMOS DATOS</p><h2 id="queue-history-title">Actividad de la cola</h2></div>
-          <div class="history-actions"><span id="history-count" class="history-count">0 muestras</span><button id="download-history" class="history-download" type="button" disabled>Descargar CSV</button></div>
+          <div class="history-actions"><span id="history-count" class="history-count">0 muestras</span><button id="download-history" class="history-download" type="button" disabled>Descargar CSV</button><button id="clear-history" class="history-download" type="button" disabled>Limpiar historial</button></div>
         </div>
         <svg id="queue-history-chart" class="history-chart" viewBox="0 0 360 120" role="img" aria-labelledby="queue-history-title" aria-describedby="history-description">
           <desc id="history-description">Aún no hay lecturas de la cola.</desc>
@@ -98,7 +101,13 @@
           <label>Vigencia del permiso (segundos) <input type="number" name="permitTtlSeconds" min="1" max="10000" required /></label>
           <label class="toggle-setting"><input type="checkbox" name="accepting" checked /> Aceptar nuevos turnos</label>
           <label class="toggle-setting"><input type="checkbox" name="paused" /> Pausar nuevas admisiones</label>
-          <label>Token de operador (si está configurado) <input type="password" name="adminToken" autocomplete="current-password" /></label>
+          <div class="admin-token-field">
+            <label for="admin-token">Token de operador (si está configurado)</label>
+            <div class="admin-token-controls">
+              <input id="admin-token" type="password" name="adminToken" autocomplete="current-password" />
+              <button id="clear-admin-token" class="admin-token-clear" type="button">Olvidar token guardado</button>
+            </div>
+          </div>
           <button class="button button-secondary" type="submit">Guardar límites</button>
           <button id="reset-activity" class="button settings-reset" type="button">Reiniciar esta actividad</button>
           <p class="settings-reset-warning">Elimina todos sus turnos y reinicia las métricas. La configuración actual se conserva.</p>

@@ -77,9 +77,15 @@ if existing then
     end
   end
 end
-if redis.call('HGET', KEYS[6], 'accepting') == 'false' then return 'closed' end
+if redis.call('HGET', KEYS[6], 'accepting') == 'false' then
+  redis.call('HINCRBY', KEYS[5], 'rejectedClosed', 1)
+  return 'closed'
+end
 local maxWaiting = tonumber(redis.call('HGET', KEYS[6], 'maxWaitingTickets') or '10000')
-if redis.call('ZCARD', KEYS[4]) >= maxWaiting then return 'full' end
+if redis.call('ZCARD', KEYS[4]) >= maxWaiting then
+  redis.call('HINCRBY', KEYS[5], 'rejectedFull', 1)
+  return 'full'
+end
 local sequence = redis.call('INCR', KEYS[3])
 local ticket = {
   id = ARGV[2], clientId = ARGV[1], sequence = sequence,
@@ -247,7 +253,7 @@ for index = 1, #KEYS - 1 do redis.call('DEL', KEYS[index]) end
 redis.call('DEL', KEYS[#KEYS])
 redis.call('HSET', KEYS[#KEYS],
   'waiting', 0, 'admitted', 0, 'entered', 0, 'expired', 0, 'cancelled', 0,
-  'total', 0, 'requests', 0, 'errors', 0, 'latencyTotalMs', 0)
+  'total', 0, 'rejectedFull', 0, 'rejectedClosed', 0, 'requests', 0, 'errors', 0, 'latencyTotalMs', 0)
 return 1
 `;
 
@@ -290,7 +296,7 @@ export class RedisStore {
         }));
       } while (cursor !== '0');
     }
-    for (const key of ['waiting', 'admitted', 'entered', 'expired', 'cancelled', 'total', 'requests', 'errors', 'latencyTotalMs']) {
+    for (const key of ['waiting', 'admitted', 'entered', 'expired', 'cancelled', 'total', 'rejectedFull', 'rejectedClosed', 'requests', 'errors', 'latencyTotalMs']) {
       await this.client.hSetNX(this.keys.metrics, key, '0');
     }
   }
@@ -392,12 +398,14 @@ export class RedisStore {
 
   async getState(now) {
     await this.expirePermits(now);
-    const [config, waitingCount, admitted, entered, expired, total, requests, errors, latencyTotalMs, queuedIds] = await Promise.all([
+    const [config, waitingCount, admitted, entered, expired, rejectedFull, rejectedClosed, total, requests, errors, latencyTotalMs, queuedIds] = await Promise.all([
       this.client.hGetAll(this.keys.config),
       this.client.zCard(this.keys.waiting),
       this.client.zCard(this.keys.permits),
       this.client.hGet(this.keys.metrics, 'entered'),
       this.client.hGet(this.keys.metrics, 'expired'),
+      this.client.hGet(this.keys.metrics, 'rejectedFull'),
+      this.client.hGet(this.keys.metrics, 'rejectedClosed'),
       this.client.hGet(this.keys.metrics, 'total'),
       this.client.hGet(this.keys.metrics, 'requests'),
       this.client.hGet(this.keys.metrics, 'errors'),
@@ -405,11 +413,18 @@ export class RedisStore {
       this.client.zRange(this.keys.waiting, 0, 19),
     ]);
     const raws = queuedIds.length ? await this.client.hmGet(this.keys.tickets, queuedIds) : [];
+    const queue = raws.flatMap((raw, index) => raw ? [{ position: index + 1, joinedAt: JSON.parse(raw).createdAt }] : []);
+    const oldestWaitingSince = queue[0]?.joinedAt;
     return {
       storage: 'redis',
       config: Object.fromEntries(Object.entries(config).map(([key, value]) => [key, ['paused', 'accepting'].includes(key) ? value === 'true' : Number(value)])),
       metrics: {
         waiting: waitingCount,
+        oldestWaitingSeconds: Number.isFinite(oldestWaitingSince)
+          ? Math.floor(Math.max(0, now - oldestWaitingSince) / 1000)
+          : 0,
+        rejectedFull: Number(rejectedFull ?? 0),
+        rejectedClosed: Number(rejectedClosed ?? 0),
         admitted,
         entered: Number(entered ?? 0),
         expired: Number(expired ?? 0),
@@ -420,7 +435,7 @@ export class RedisStore {
         errors: Number(errors ?? 0),
         averageLatencyMs: Number(requests) ? Math.round(Number(latencyTotalMs) / Number(requests)) : 0,
       },
-      queue: raws.flatMap((raw, index) => raw ? [{ position: index + 1, joinedAt: JSON.parse(raw).createdAt }] : []),
+      queue,
     };
   }
 

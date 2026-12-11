@@ -2,13 +2,14 @@ import { DEFAULT_TERMINAL_RETENTION_DAYS, terminalRetentionMilliseconds } from '
 
 const DEFAULT_TERMINAL_RETENTION_MS = terminalRetentionMilliseconds(DEFAULT_TERMINAL_RETENTION_DAYS);
 const TERMINAL_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+const ACTIVITY_HEARTBEAT_INTERVAL_MS = 30_000;
 
 export class MemoryStore {
   constructor(defaultConfig, terminalRetentionMs = DEFAULT_TERMINAL_RETENTION_MS) {
     this.config = { ...defaultConfig };
     this.tickets = new Map();
     this.clientTickets = new Map();
-    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, waiting: 0, expired: 0, cancelled: 0, entered: 0 };
+    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, waiting: 0, rejectedFull: 0, rejectedClosed: 0, expired: 0, cancelled: 0, entered: 0 };
     this.sequence = 1;
     this.admissionWindow = -1;
     this.admittedThisSecond = 0;
@@ -56,11 +57,19 @@ export class MemoryStore {
     this.expirePermits(now);
     let ticket = this.tickets.get(this.clientTickets.get(clientId));
     if (ticket && ticket.status !== 'expired' && ticket.status !== 'cancelled') {
-      if (ticket.status === 'waiting') ticket.updatedAt = now;
+      if (ticket.status === 'waiting' && now - ticket.updatedAt >= ACTIVITY_HEARTBEAT_INTERVAL_MS) {
+        ticket.updatedAt = now;
+      }
       return this.publicTicket(ticket);
     }
-    if (!this.config.accepting) return { joinError: 'closed' };
-    if (this.metrics.waiting >= this.config.maxWaitingTickets) return { joinError: 'full' };
+    if (!this.config.accepting) {
+      this.metrics.rejectedClosed += 1;
+      return { joinError: 'closed' };
+    }
+    if (this.metrics.waiting >= this.config.maxWaitingTickets) {
+      this.metrics.rejectedFull += 1;
+      return { joinError: 'full' };
+    }
     ticket = { id, clientId, sequence: this.sequence++, status: 'waiting', createdAt: now, updatedAt: now };
     this.tickets.set(ticket.id, ticket);
     this.clientTickets.set(clientId, ticket.id);
@@ -72,7 +81,9 @@ export class MemoryStore {
   async getTicket(id, now) {
     this.expirePermits(now);
     const ticket = this.tickets.get(id);
-    if (ticket?.status === 'waiting') ticket.updatedAt = now;
+    if (ticket?.status === 'waiting' && now - ticket.updatedAt >= ACTIVITY_HEARTBEAT_INTERVAL_MS) {
+      ticket.updatedAt = now;
+    }
     return ticket ? this.publicTicket(ticket) : null;
   }
 
@@ -113,7 +124,7 @@ export class MemoryStore {
     this.tickets.clear();
     this.clientTickets.clear();
     this.sequence = 1;
-    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, waiting: 0, expired: 0, cancelled: 0, entered: 0 };
+    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, waiting: 0, rejectedFull: 0, rejectedClosed: 0, expired: 0, cancelled: 0, entered: 0 };
     this.lastTerminalCleanupAt = 0;
     this.admissionWindow = -1;
     this.admittedThisSecond = 0;
@@ -156,6 +167,11 @@ export class MemoryStore {
       config: { ...this.config },
       metrics: {
         waiting: waiting.length,
+        oldestWaitingSeconds: waiting.length
+          ? Math.floor(Math.max(0, now - waiting[0].createdAt) / 1000)
+          : 0,
+        rejectedFull: this.metrics.rejectedFull,
+        rejectedClosed: this.metrics.rejectedClosed,
         admitted,
         entered: this.metrics.entered,
         expired: this.metrics.expired,

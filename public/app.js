@@ -1,6 +1,7 @@
 const fallbackStorage = { local: new Map(), session: new Map() };
 const storageUnavailable = { local: false, session: false };
 let persistentStorageAvailable = true;
+let storageNoticeReady = false;
 
 function readStoredValue(kind, key) {
   try {
@@ -16,6 +17,7 @@ function readStoredValue(kind, key) {
   } catch {
     storageUnavailable[kind] = true;
     if (kind === 'local') persistentStorageAvailable = false;
+    if (storageNoticeReady) renderStorageNotice();
     return fallbackStorage[kind].get(key) ?? null;
   }
 }
@@ -28,6 +30,7 @@ function writeStoredValue(kind, key, value) {
   } catch {
     storageUnavailable[kind] = true;
     if (kind === 'local') persistentStorageAvailable = false;
+    if (storageNoticeReady) renderStorageNotice();
   }
 }
 
@@ -39,6 +42,7 @@ function removeStoredValue(kind, key) {
   } catch {
     storageUnavailable[kind] = true;
     if (kind === 'local') persistentStorageAvailable = false;
+    if (storageNoticeReady) renderStorageNotice();
   }
 }
 
@@ -46,16 +50,18 @@ const eventId = new URLSearchParams(window.location.search).get('event') ?? '';
 const storageScope = eventId ? `:${encodeURIComponent(eventId)}` : '';
 const CLIENT_KEY = 'sala-espera-client-id';
 const TICKET_KEY = `sala-espera-ticket-id${storageScope}`;
+const HISTORY_KEY = `sala-espera-queue-history${storageScope}`;
 const clientId = getOrCreateClientId();
 let ticketId = readStoredValue('local', TICKET_KEY);
 let currentTicket = null;
 let currentState = null;
-let pollDelayMs = 1500;
+const NORMAL_POLL_INTERVAL_MS = 3000;
+let pollDelayMs = NORMAL_POLL_INTERVAL_MS;
 let pollTimer = null;
 let pollInFlight = false;
 let pollRequested = false;
-const queueHistory = [];
 const MAX_HISTORY_POINTS = 60;
+const queueHistory = loadQueueHistory();
 
 const $ = (selector) => document.querySelector(selector);
 const joinButton = $('#join-button');
@@ -65,9 +71,20 @@ const ticketState = $('#ticket-state');
 const appNotice = $('#app-notice');
 const adminTokenInput = $('[name="adminToken"]');
 adminTokenInput.value = readStoredValue('session', 'sala-espera-admin-token') ?? '';
-if (!persistentStorageAvailable) {
-  $('#privacy-note').textContent = 'Este navegador bloquea el almacenamiento local; el turno puede perderse al recargar.';
+function renderStorageNotice() {
+  const notices = [];
+  if (!persistentStorageAvailable) {
+    notices.push('Este navegador bloquea el almacenamiento local; el turno puede perderse al recargar.');
+  }
+  if (storageUnavailable.session) {
+    notices.push('El historial y el token guardados en esta sesión pueden perderse al recargar.');
+  }
+  $('#privacy-note').textContent = notices.length
+    ? notices.join(' ')
+    : 'Tu turno se conserva si recargas esta página.';
 }
+storageNoticeReady = true;
+renderStorageNotice();
 $('#event-indicator').textContent = `ACTIVIDAD: ${eventId || 'PREDETERMINADA'}`;
 $('#activity-id').value = eventId;
 
@@ -148,9 +165,53 @@ function recordQueueHistory(state) {
     waiting: state.metrics.waiting,
     occupied: state.metrics.occupied,
     capacity: state.config.capacity,
+    oldestWaitingSeconds: state.metrics.oldestWaitingSeconds,
   });
   if (queueHistory.length > MAX_HISTORY_POINTS) queueHistory.shift();
+  writeStoredValue('session', HISTORY_KEY, JSON.stringify(queueHistory));
+  renderQueueHistory(state.config.capacity);
+}
+
+function loadQueueHistory() {
+  const stored = readStoredValue('session', HISTORY_KEY);
+  if (!stored) return [];
+  try {
+    const history = JSON.parse(stored);
+    if (!Array.isArray(history)) throw new Error('El historial guardado no es una lista.');
+    return history.filter((point) => point &&
+      typeof point.timestamp === 'string' && Number.isFinite(Date.parse(point.timestamp)) &&
+      Number.isInteger(point.waiting) && point.waiting >= 0 &&
+      Number.isInteger(point.occupied) && point.occupied >= 0 &&
+      Number.isInteger(point.capacity) && point.capacity > 0)
+      .map((point) => ({
+        ...point,
+        oldestWaitingSeconds: Number.isInteger(point.oldestWaitingSeconds) && point.oldestWaitingSeconds >= 0
+          ? point.oldestWaitingSeconds
+          : null,
+      }))
+      .slice(-MAX_HISTORY_POINTS);
+  } catch {
+    removeStoredValue('session', HISTORY_KEY);
+    return [];
+  }
+}
+
+function renderQueueHistory(capacity = queueHistory.at(-1)?.capacity ?? 0) {
+  if (queueHistory.length === 0) {
+    $('#download-history').disabled = true;
+    $('#clear-history').disabled = true;
+    $('#history-count').textContent = '0 muestras';
+    $('#history-max-label').textContent = '0';
+    $('#waiting-history-line').setAttribute('points', '');
+    $('#occupied-history-line').setAttribute('points', '');
+    $('#waiting-history-point').setAttribute('visibility', 'hidden');
+    $('#occupied-history-point').setAttribute('visibility', 'hidden');
+    $('#history-description').textContent = 'Aún no hay lecturas de la cola.';
+    $('#history-summary').textContent = 'El gráfico mostrará hasta 60 lecturas durante esta sesión de pestaña.';
+    return;
+  }
   $('#download-history').disabled = false;
+  $('#clear-history').disabled = false;
 
   const maximum = Math.max(1, ...queueHistory.flatMap((point) => [point.waiting, point.occupied]));
   $('#history-max-label').textContent = String(maximum);
@@ -176,10 +237,20 @@ function recordQueueHistory(state) {
   $('#history-count').textContent = countLabel;
   const waitingLabel = latest.waiting === 1 ? '1 persona esperando' : `${latest.waiting} personas esperando`;
   const occupiedLabel = latest.occupied === 1 ? '1 plaza ocupada' : `${latest.occupied} plazas ocupadas`;
-  const description = `Historial de ${countLabel}. Ahora hay ${waitingLabel} y ${occupiedLabel} de ${state.config.capacity} disponibles.`;
+  const description = `Historial de ${countLabel}. Ahora hay ${waitingLabel} y ${occupiedLabel}, con un aforo de ${capacity}.`;
   $('#history-description').textContent = description;
   $('#history-summary').textContent = description;
 }
+
+function clearQueueHistory() {
+  queueHistory.length = 0;
+  removeStoredValue('session', HISTORY_KEY);
+  renderQueueHistory();
+}
+
+renderQueueHistory();
+
+$('#clear-history').addEventListener('click', clearQueueHistory);
 
 function csvCell(value) {
   let text = String(value);
@@ -190,8 +261,15 @@ function csvCell(value) {
 $('#download-history').addEventListener('click', () => {
   if (queueHistory.length === 0) return;
   const rows = [
-    ['fecha_utc', 'actividad', 'esperando', 'plazas_ocupadas', 'aforo'],
-    ...queueHistory.map(({ timestamp, waiting, occupied, capacity }) => [timestamp, eventId || 'predeterminada', waiting, occupied, capacity]),
+    ['fecha_utc', 'actividad', 'esperando', 'plazas_ocupadas', 'aforo', 'espera_mas_antigua_segundos'],
+    ...queueHistory.map(({ timestamp, waiting, occupied, capacity, oldestWaitingSeconds }) => [
+      timestamp,
+      eventId || 'predeterminada',
+      waiting,
+      occupied,
+      capacity,
+      oldestWaitingSeconds ?? '',
+    ]),
   ];
   const csv = `\uFEFF${rows.map((row) => row.map(csvCell).join(',')).join('\r\n')}\r\n`;
   const blobUrl = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
@@ -234,18 +312,30 @@ function setTicket(ticket) {
   hideNotice('connection');
   currentTicket = ticket;
   ticketId = ticket.id;
+  document.title = {
+    waiting: Number.isInteger(ticket.position) && ticket.position > 0
+      ? `Turno #${ticket.position} | Sala de espera virtual`
+      : 'Turno en espera | Sala de espera virtual',
+    admitted: '¡Tu turno está listo! | Sala de espera virtual',
+    entered: 'Turno utilizado | Sala de espera virtual',
+    expired: 'Turno caducado | Sala de espera virtual',
+    cancelled: 'Turno cancelado | Sala de espera virtual',
+  }[ticket.status] ?? 'Sala de espera virtual';
   renderWaitingTimeoutNote();
   writeStoredValue('local', TICKET_KEY, ticket.id);
   $('#empty-state').hidden = true;
   ticketState.hidden = false;
   ticketState.dataset.status = ticket.status;
   $('#status-pill').textContent = ticket.status.toUpperCase();
-  $('#position').textContent = ticket.position ? `#${ticket.position}` : ticket.status === 'waiting' ? '—' : '✓';
-  const peopleAhead = Math.max(0, (ticket.position ?? 1) - 1);
+  const hasPosition = Number.isInteger(ticket.position) && ticket.position > 0;
+  $('#position').textContent = hasPosition ? `#${ticket.position}` : ticket.status === 'waiting' ? '—' : '✓';
+  const peopleAhead = hasPosition ? ticket.position - 1 : null;
   const messages = {
-    waiting: peopleAhead === 1
-      ? 'Hay 1 persona delante de ti. La página se actualizará automáticamente.'
-      : `Hay ${peopleAhead} personas delante de ti. La página se actualizará automáticamente.`,
+    waiting: peopleAhead === null
+      ? 'Estamos calculando tu posición. La página se actualizará automáticamente.'
+      : peopleAhead === 1
+        ? 'Hay 1 persona delante de ti. La página se actualizará automáticamente.'
+        : `Hay ${peopleAhead} personas delante de ti. La página se actualizará automáticamente.`,
     admitted: `¡Ya puedes entrar! Tu permiso caduca a las ${new Date(ticket.permitExpiresAt).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}.`,
     entered: 'Has entrado en la actividad. ¡Que la disfrutes!',
     expired: ticket.permitExpiresAt
@@ -256,12 +346,17 @@ function setTicket(ticket) {
   setTextIfChanged('#status-message', messages[ticket.status]);
   renderWaitEstimate(ticket);
   $('#progress-track').hidden = ticket.status !== 'waiting';
-  $('#progress-bar').value = ticket.position ? Math.max(3, 100 / ticket.position) : 3;
+  const progressBar = $('#progress-bar');
+  if (hasPosition) progressBar.value = Math.max(3, 100 / ticket.position);
+  else progressBar.removeAttribute('value');
   joinButton.hidden = !['expired', 'cancelled'].includes(ticket.status);
   updateJoinControl();
   enterButton.hidden = ticket.status !== 'admitted';
   leaveButton.hidden = ticket.status !== 'waiting';
-  if (ticket.status === 'expired') removeStoredValue('local', TICKET_KEY);
+  if (['expired', 'cancelled'].includes(ticket.status)) {
+    removeStoredValue('local', TICKET_KEY);
+    ticketId = null;
+  }
 }
 
 function renderWaitingTimeoutNote() {
@@ -289,6 +384,7 @@ async function refreshTicket() {
       removeStoredValue('local', TICKET_KEY);
       ticketId = null;
       currentTicket = null;
+      document.title = 'Sala de espera virtual';
       ticketState.hidden = true;
       $('#empty-state').hidden = false;
       $('#status-pill').textContent = 'SIN TURNO';
@@ -320,6 +416,11 @@ async function refreshState() {
     delete $('.live').dataset.offline;
     delete $('.live').dataset.rejected;
     $('#waiting-count').textContent = state.metrics.waiting;
+    $('#oldest-wait-count').textContent = state.metrics.waiting === 0 || !Number.isInteger(state.metrics.oldestWaitingSeconds)
+      ? '—'
+      : formatWaitAge(state.metrics.oldestWaitingSeconds);
+    $('#full-rejections-count').textContent = state.metrics.rejectedFull;
+    $('#closed-rejections-count').textContent = state.metrics.rejectedClosed;
     $('#admitted-count').textContent = state.metrics.admitted;
     $('#expired-count').textContent = state.metrics.expired;
     $('#cancelled-count').textContent = state.metrics.cancelled;
@@ -372,7 +473,7 @@ async function poll() {
   if (pollInFlight || document.hidden) return;
   pollInFlight = true;
   const [stateAvailable, ticketAvailable] = await Promise.all([refreshState(), refreshTicket()]);
-  if (stateAvailable && ticketAvailable) pollDelayMs = 1500;
+  if (stateAvailable && ticketAvailable) pollDelayMs = NORMAL_POLL_INTERVAL_MS;
   else pollDelayMs = Math.min(pollDelayMs * 2, 15_000);
   pollInFlight = false;
   if (document.hidden) return;
@@ -380,8 +481,12 @@ async function poll() {
     pollRequested = false;
     pollTimer = setTimeout(poll, 0);
   } else {
-    pollTimer = setTimeout(poll, pollDelayMs);
+    pollTimer = setTimeout(poll, jitterPollDelay());
   }
+}
+
+function jitterPollDelay() {
+  return Math.round(pollDelayMs * (0.9 + Math.random() * 0.2));
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -390,7 +495,7 @@ document.addEventListener('visibilitychange', () => {
     pollTimer = null;
     return;
   }
-  pollDelayMs = 1500;
+  pollDelayMs = NORMAL_POLL_INTERVAL_MS;
   if (pollInFlight) {
     pollRequested = true;
     return;
@@ -411,18 +516,34 @@ function renderWaitEstimate(ticket) {
     estimate.textContent = 'Calculando una orientación de espera…';
     return;
   }
-  if (currentState.config.paused) {
+  const config = currentState.config;
+  const metrics = currentState.metrics;
+  if (!config || !metrics) {
+    estimate.textContent = 'Esperando datos suficientes para estimar la espera…';
+    return;
+  }
+  if (config.paused) {
     estimate.textContent = 'La estimación está en pausa junto con las admisiones.';
     return;
   }
-  const available = Math.max(0, currentState.config.capacity - currentState.metrics.occupied);
+  if (!Number.isInteger(ticket.position) || ticket.position < 1) {
+    estimate.textContent = 'Calculando tu posición para estimar la espera…';
+    return;
+  }
+  if (!Number.isInteger(config.capacity) || config.capacity < 1 ||
+    !Number.isInteger(metrics.occupied) || metrics.occupied < 0 ||
+    !Number.isInteger(config.admissionsPerSecond) || config.admissionsPerSecond < 1) {
+    estimate.textContent = 'Esperando datos suficientes para estimar la espera…';
+    return;
+  }
+  const available = Math.max(0, config.capacity - metrics.occupied);
   if (ticket.position > available) {
     estimate.textContent = available > 0
       ? `Quedan ${available} plazas disponibles; tu turno dependerá de que se liberen plazas o aumente el aforo.`
       : 'El aforo está completo; no hay una espera estimable con las plazas actuales.';
     return;
   }
-  const seconds = Math.max(1, Math.ceil(ticket.position / currentState.config.admissionsPerSecond));
+  const seconds = Math.max(1, Math.ceil(ticket.position / config.admissionsPerSecond));
   estimate.textContent = `Estimación orientativa: ${formatDuration(seconds)}. Puede variar con el ritmo de admisión.`;
 }
 
@@ -438,13 +559,27 @@ function formatDuration(seconds) {
   return remainingSeconds ? `unos ${minutes} min y ${remainingSeconds} s` : `unos ${minutes} min`;
 }
 
+function formatWaitAge(seconds) {
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  if (seconds < 3600) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  return remainingMinutes ? `${hours} h ${remainingMinutes} min` : `${hours} h`;
+}
+
 joinButton.addEventListener('click', async () => {
   joinButton.disabled = true;
   try {
     setTicket(await request('/api/join', { method: 'POST', body: JSON.stringify({ clientId }) }));
     hideNotice();
   } catch (error) {
-    showNotice(error.message, 'entry');
+    if (error.status === 409 || error.status === 429) {
+      showNotice(error.message, error.status === 429 ? 'queue-full' : 'queue-closed');
+      await refreshState();
+    } else {
+      showNotice(error.message, 'entry');
+    }
   } finally {
     updateJoinControl();
   }
@@ -479,12 +614,20 @@ const settingsForm = $('#settings-form');
 const settingsFeedback = $('#settings-feedback');
 const settingsSubmitButton = settingsForm.querySelector('button[type="submit"]');
 const resetActivityButton = $('#reset-activity');
+const clearAdminTokenButton = $('#clear-admin-token');
 
 function showSettingsFeedback(message, kind) {
   settingsFeedback.textContent = message;
   settingsFeedback.dataset.kind = kind;
   settingsFeedback.hidden = false;
 }
+
+clearAdminTokenButton.addEventListener('click', () => {
+  if (settingsSubmitButton.disabled || resetActivityButton.disabled) return;
+  adminTokenInput.value = '';
+  removeStoredValue('session', 'sala-espera-admin-token');
+  showSettingsFeedback('Se olvidó el token guardado en esta pestaña.', 'success');
+});
 
 settingsForm.addEventListener('input', () => {
   settingsFeedback.hidden = true;
@@ -510,7 +653,7 @@ resetActivityButton.addEventListener('click', async () => {
       headers: adminToken ? { authorization: `Bearer ${adminToken}` } : {},
     });
     showSettingsFeedback('Actividad reiniciada. Se conservó su configuración.', 'success');
-    queueHistory.length = 0;
+    clearQueueHistory();
     await refreshState();
     await refreshTicket();
   } catch (error) {

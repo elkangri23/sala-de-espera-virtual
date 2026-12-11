@@ -33,21 +33,19 @@ export default {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return withSecurityHeaders(await env.ASSETS.fetch(request));
 
-    const protectedMutation = (request.method === 'PATCH' && url.pathname === '/api/settings')
-      || (request.method === 'POST' && url.pathname === '/api/reset');
-    if (protectedMutation && !hasValidAdminToken(request, env.ADMIN_TOKEN)) {
-      return withSecurityHeaders(Response.json(
-        { error: 'Se requiere un token de operador válido para realizar esta acción.' },
-        { status: 401, headers: { 'cache-control': 'no-store' } },
-      ));
-    }
-
     const eventId = url.searchParams.get('event') || env.EVENT_ID || 'demo';
     if (!/^[a-zA-Z0-9._-]{1,64}$/.test(eventId)) {
-      return withSecurityHeaders(Response.json({ error: 'event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).' }, { status: 400 }));
+      return apiError('event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).', 400);
     }
     if (!eventIsAllowed(eventId, env)) {
-      return withSecurityHeaders(Response.json({ error: 'Esta actividad no está permitida por ALLOWED_EVENT_IDS.' }, { status: 403 }));
+      return apiError('Esta actividad no está permitida por ALLOWED_EVENT_IDS.', 403);
+    }
+
+    const resetOperation = request.method === 'POST' && url.pathname === '/api/reset';
+    const protectedMutation = (request.method === 'PATCH' && url.pathname === '/api/settings') || resetOperation;
+    if (protectedMutation && !hasValidAdminToken(request, env.ADMIN_TOKEN)) {
+      const action = resetOperation ? 'reiniciar la actividad' : 'cambiar la configuración';
+      return apiError(`Se requiere un token de operador válido para ${action}.`, 401);
     }
     const id = env.QUEUE.idFromName(eventId);
     const objectRequest = request.method === 'GET' && url.pathname === '/api/metrics' && url.searchParams.get('event') !== eventId
@@ -56,6 +54,13 @@ export default {
     return withSecurityHeaders(await env.QUEUE.get(id).fetch(objectRequest));
   },
 };
+
+function apiError(message, status) {
+  return withSecurityHeaders(Response.json(
+    { error: message },
+    { status, headers: { 'cache-control': 'no-store' } },
+  ));
+}
 
 export class QueueDurableObject extends DurableObject {
   constructor(ctx, env) {
@@ -92,7 +97,7 @@ export class QueueDurableObject extends DurableObject {
             : positiveInt(env[CONFIG_ENV[name]] ?? fallback, fallback);
         sql.exec('INSERT OR IGNORE INTO config (name, value) VALUES (?, ?)', name, value);
       }
-      for (const name of ['requests', 'errors', 'latency_total_ms', 'total', 'entered', 'expired', 'cancelled', 'admission_window', 'admission_count']) {
+      for (const name of ['requests', 'errors', 'latency_total_ms', 'total', 'entered', 'expired', 'cancelled', 'rejected_full', 'rejected_closed', 'admission_window', 'admission_count']) {
         sql.exec('INSERT OR IGNORE INTO counters (name, value) VALUES (?, 0)', name);
       }
       const enteredCountInitialized = sql.exec(
@@ -112,6 +117,7 @@ export class QueueDurableObject extends DurableObject {
     const url = new URL(request.url);
     const path = url.pathname;
     let responseStatus = 200;
+    let resetCompleted = false;
     const sendJson = (status, data) => {
       responseStatus = status;
       return Response.json(data, { status, headers: { 'cache-control': 'no-store' } });
@@ -180,7 +186,7 @@ export class QueueDurableObject extends DurableObject {
           if (body[name] === undefined) continue;
           if (['paused', 'accepting'].includes(name)) {
             if (typeof body[name] !== 'boolean') {
-              return sendJson(400, { error: 'paused debe ser true o false.' });
+              return sendJson(400, { error: `${name} debe ser true o false.` });
             }
             values[name] = body[name] ? 1 : 0;
             continue;
@@ -205,7 +211,9 @@ export class QueueDurableObject extends DurableObject {
         this.ctx.storage.sql.exec(`DELETE FROM sqlite_sequence WHERE name = 'tickets'`);
         this.ctx.storage.sql.exec('UPDATE counters SET value = 0');
         this.nextTerminalCleanupAt = 0;
-        return sendJson(200, await this.getState(Date.now()));
+        const state = await this.getState(Date.now());
+        resetCompleted = true;
+        return sendJson(200, state);
       }
       return sendJson(404, { error: 'Ruta no encontrada.' });
     } catch (error) {
@@ -213,9 +221,11 @@ export class QueueDurableObject extends DurableObject {
       console.error('Error en Durable Object:', error.message);
       return sendJson(503, { error: 'El servicio no está disponible temporalmente.' });
     } finally {
-      this.increment('requests', 1);
-      if (responseStatus >= 400) this.increment('errors', 1);
-      this.increment('latency_total_ms', performance.now() - startedAt);
+      if (!resetCompleted) {
+        this.increment('requests', 1);
+        if (responseStatus >= 400) this.increment('errors', 1);
+        this.increment('latency_total_ms', performance.now() - startedAt);
+      }
     }
   }
 
@@ -234,14 +244,20 @@ export class QueueDurableObject extends DurableObject {
     const accepting = this.ctx.storage.sql.exec(
       `SELECT value FROM config WHERE name = 'accepting'`,
     ).one().value;
-    if (!accepting) return { joinError: 'closed' };
+    if (!accepting) {
+      this.increment('rejected_closed', 1);
+      return { joinError: 'closed' };
+    }
     const waiting = this.ctx.storage.sql.exec(
       `SELECT COUNT(*) AS count FROM tickets WHERE status = 'waiting'`,
     ).one().count;
     const maxWaitingTickets = this.ctx.storage.sql.exec(
       `SELECT value FROM config WHERE name = 'maxWaitingTickets'`,
     ).one().value;
-    if (waiting >= maxWaitingTickets) return { joinError: 'full' };
+    if (waiting >= maxWaitingTickets) {
+      this.increment('rejected_full', 1);
+      return { joinError: 'full' };
+    }
 
     const id = crypto.randomUUID();
     this.ctx.storage.sql.exec(
@@ -275,7 +291,7 @@ export class QueueDurableObject extends DurableObject {
     if (!row) return { status: 'not_found' };
     if (row.status === 'admitted') {
       this.ctx.storage.sql.exec(
-        `UPDATE tickets SET status = 'entered', entered_at = ?, updated_at = ?, permit_expires_at = NULL WHERE id = ?`,
+        `UPDATE tickets SET status = 'entered', entered_at = ?, updated_at = ? WHERE id = ?`,
         now, now, id,
       );
       this.increment('entered', 1);
@@ -318,12 +334,18 @@ export class QueueDurableObject extends DurableObject {
     const queue = sql.exec(
       `SELECT created_at FROM tickets WHERE status = 'waiting' ORDER BY sequence LIMIT 20`,
     ).toArray().map((row, index) => ({ position: index + 1, joinedAt: row.created_at }));
+    const oldestWaitingSince = queue[0]?.joinedAt;
     const requests = this.counter('requests');
     return {
       storage: 'cloudflare-durable-objects',
       config,
       metrics: {
         waiting,
+        oldestWaitingSeconds: Number.isSafeInteger(oldestWaitingSince)
+          ? Math.floor(Math.max(0, now - oldestWaitingSince) / 1000)
+          : 0,
+        rejectedFull: this.counter('rejected_full'),
+        rejectedClosed: this.counter('rejected_closed'),
         admitted,
         entered,
         expired: this.counter('expired'),

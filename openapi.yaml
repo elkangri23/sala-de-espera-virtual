@@ -23,7 +23,9 @@ paths:
       summary: Exponer métricas en formato Prometheus
       description: >-
         Devuelve métricas agregadas de la actividad seleccionada como texto compatible
-        con Prometheus 0.0.4. Los contadores se reinician al ejecutar `POST /api/reset`.
+        con Prometheus 0.0.4, incluidos el tiempo de espera del turno más antiguo y
+        los indicadores de pausa y aceptación de turnos. Los contadores se reinician
+        al ejecutar `POST /api/reset`.
       parameters:
         - $ref: '#/components/parameters/event'
       responses:
@@ -149,6 +151,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Ticket'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/ForbiddenActivity'
         '404':
@@ -181,6 +185,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Ticket'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/ForbiddenActivity'
         '404':
@@ -235,7 +241,10 @@ paths:
     post:
       tags: [Operador]
       summary: Borrar los turnos y reiniciar las métricas de una actividad
-      description: Conserva la configuración. Si `ADMIN_TOKEN` está configurado, se exige autenticación Bearer.
+      description: >-
+        Conserva la configuración. Una petición completada no se incluye en el nuevo
+        periodo de métricas; los intentos fallidos sí se contabilizan. Si `ADMIN_TOKEN`
+        está configurado, se exige autenticación Bearer.
       security:
         - bearerAuth: []
         - {}
@@ -362,14 +371,19 @@ components:
           minimum: 1
         joinedAt:
           type: integer
-          description: Marca de tiempo Unix en milisegundos.
+          description: Hora de creación del turno como marca de tiempo Unix en milisegundos.
         admittedAt:
           type: [integer, 'null']
+          description: Hora de admisión como marca de tiempo Unix en milisegundos, o null si aún no se ha admitido.
         enteredAt:
           type: [integer, 'null']
+          description: Hora de consumo del permiso como marca de tiempo Unix en milisegundos, o null si no se ha consumido.
         permitExpiresAt:
           type: [integer, 'null']
-          description: Si existe, indica que el turno obtuvo un permiso de admisión, incluso cuando ese permiso ya caducó.
+          description: >-
+            Vencimiento del permiso como marca de tiempo Unix en milisegundos.
+            Si existe, el turno obtuvo un permiso de admisión, incluso cuando
+            ese permiso ya caducó.
     QueuePosition:
       type: object
       required: [position, joinedAt]
@@ -379,7 +393,7 @@ components:
           minimum: 1
         joinedAt:
           type: integer
-          description: Marca de tiempo Unix en milisegundos.
+          description: Hora de creación del turno como marca de tiempo Unix en milisegundos.
     Settings:
       type: object
       required: [capacity, maxWaitingTickets, waitingTimeoutSeconds, admissionsPerSecond, permitTtlSeconds, paused, accepting]
@@ -439,38 +453,60 @@ components:
           type: boolean
     Metrics:
       type: object
-      required: [waiting, admitted, entered, expired, cancelled, total, occupied, requests, errors, averageLatencyMs]
+      required: [waiting, oldestWaitingSeconds, rejectedFull, rejectedClosed, admitted, entered, expired, cancelled, total, occupied, requests, errors, averageLatencyMs]
       properties:
         waiting:
           type: integer
           minimum: 0
+          description: Turnos que siguen esperando en el momento de la lectura.
+        oldestWaitingSeconds:
+          type: integer
+          minimum: 0
+          description: Antigüedad en segundos del turno que lleva más tiempo esperando; cero si la cola está vacía.
+        rejectedFull:
+          type: integer
+          minimum: 0
+          description: Solicitudes nuevas rechazadas por alcanzar maxWaitingTickets desde el último reinicio.
+        rejectedClosed:
+          type: integer
+          minimum: 0
+          description: Solicitudes nuevas rechazadas porque la cola estaba cerrada desde el último reinicio.
         admitted:
           type: integer
           minimum: 0
+          description: Turnos admitidos que aún ocupan una plaza.
         entered:
           type: integer
           minimum: 0
+          description: Permisos de admisión consumidos; este total también cuenta para el aforo.
         expired:
           type: integer
           minimum: 0
+          description: Permisos de admisión vencidos más turnos en espera caducados por inactividad desde el último reinicio.
         cancelled:
           type: integer
           minimum: 0
+          description: Turnos cancelados mientras aún estaban en espera desde el último reinicio.
         total:
           type: integer
           minimum: 0
+          description: Turnos creados desde el último reinicio; el contador no disminuye al cancelar, caducar o eliminar detalles antiguos.
         occupied:
           type: integer
           minimum: 0
+          description: Plazas consumidas por turnos admitidos o ya entrados.
         requests:
           type: integer
           minimum: 0
+          description: Solicitudes procesadas por el almacenamiento desde el último reinicio; una petición de reinicio completada inicia un periodo nuevo.
         errors:
           type: integer
           minimum: 0
+          description: Solicitudes procesadas por el almacenamiento que respondieron con HTTP 400 o superior desde el último reinicio.
         averageLatencyMs:
           type: integer
           minimum: 0
+          description: Latencia media de las solicitudes API contabilizadas, en milisegundos.
     State:
       type: object
       required: [storage, config, metrics, queue]

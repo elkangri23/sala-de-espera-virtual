@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { extname, join, normalize } from 'node:path';
+import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { MemoryStore } from './store-memory.js';
@@ -10,10 +10,12 @@ import { formatPrometheusMetrics } from './prometheus.js';
 import { SECURITY_HEADERS } from './security-headers.js';
 
 const root = fileURLToPath(new URL('../public/', import.meta.url));
+const publicRoot = resolve(root);
 const MAX_JSON_BODY_BYTES = 16_384;
+const REDIS_EVENT_IDLE_TTL_MS = boundedInt(process.env.REDIS_EVENT_IDLE_TTL_SECONDS, 900, 86_400, 60) * 1000;
 const port = positiveInt(process.env.PORT, 3000);
 const storageMode = process.env.STORAGE ?? 'memory';
-const defaultEventId = process.env.EVENT_ID ?? 'demo';
+const defaultEventId = process.env.EVENT_ID || 'demo';
 const adminToken = process.env.ADMIN_TOKEN?.trim() || null;
 const terminalRetentionMs = terminalRetentionMilliseconds(process.env.TERMINAL_RETENTION_DAYS);
 const allowedEventRules = process.env.ALLOWED_EVENT_IDS === undefined
@@ -25,7 +27,7 @@ const defaultConfig = {
   permitTtlSeconds: positiveInt(process.env.PERMIT_TTL_SECONDS, 30),
   maxWaitingTickets: boundedInt(process.env.MAX_WAITING_TICKETS, 10_000, 1_000_000),
   waitingTimeoutSeconds: boundedInt(process.env.WAITING_TIMEOUT_SECONDS, 900, 86_400, 60),
-  paused: false,
+  paused: booleanValue(process.env.PAUSED, false),
   accepting: booleanValue(process.env.ACCEPTING, true),
 };
 
@@ -113,8 +115,9 @@ async function serveStatic(pathname, response) {
     response.writeHead(404, { ...SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' }).end('No encontrado');
     return;
   }
-  const file = normalize(join(root, requested));
-  if (!file.startsWith(root)) {
+  const file = resolve(publicRoot, requested);
+  const relativeFile = relative(publicRoot, file);
+  if (relativeFile === '..' || relativeFile.startsWith(`..${sep}`) || isAbsolute(relativeFile)) {
     response.writeHead(404, { ...SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' }).end('No encontrado');
     return;
   }
@@ -122,11 +125,16 @@ async function serveStatic(pathname, response) {
     const info = await stat(file);
     if (!info.isFile()) throw new Error('No es un archivo');
     const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+    const stream = createReadStream(file);
+    stream.once('error', () => {
+      if (response.headersSent) response.destroy();
+      else response.writeHead(404, { ...SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' }).end('No encontrado');
+    });
     response.writeHead(200, {
       ...SECURITY_HEADERS,
       'content-type': types[extname(file)] ?? 'application/octet-stream',
     });
-    createReadStream(file).pipe(response);
+    stream.pipe(response);
   } catch {
     response.writeHead(404, { ...SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' }).end('No encontrado');
   }
@@ -147,6 +155,8 @@ async function start() {
       pending = (async () => {
         const store = await createStore(eventId);
         await store.connect();
+        store.eventId = eventId;
+        store.lastUsedAt = Date.now();
         stores.add(store);
         return store;
       })();
@@ -164,6 +174,12 @@ async function start() {
     const now = Date.now();
     for (const store of stores) {
       if (admissionRunning.has(store)) continue;
+      if (storageMode === 'redis' && now - store.lastUsedAt >= REDIS_EVENT_IDLE_TTL_MS) {
+        stores.delete(store);
+        storesByEvent.delete(store.eventId);
+        store.close().catch((error) => console.error('No se pudo cerrar una actividad inactiva:', error.message));
+        continue;
+      }
       admissionRunning.add(store);
       Promise.resolve()
         .then(() => store.processAdmissions(now))
@@ -203,8 +219,10 @@ async function start() {
     };
 
     let store;
+    let resetCompleted = false;
     try {
       store = await storeForEvent(url.searchParams.get('event') || defaultEventId);
+      store.lastUsedAt = Date.now();
       if (request.method === 'GET' && pathname === '/api/metrics') {
         const state = await store.getState(Date.now());
         sendText(200, formatPrometheusMetrics(state, url.searchParams.get('event') || defaultEventId));
@@ -273,7 +291,9 @@ async function start() {
           sendJson(401, { error: 'Se requiere un token de operador válido para reiniciar la actividad.' });
           return;
         }
-        sendJson(200, await store.reset());
+        const state = await store.reset();
+        resetCompleted = true;
+        sendJson(200, state);
       } else if (request.method === 'GET' && pathname === '/api/health') {
         sendJson(200, await store.health());
       } else {
@@ -290,7 +310,7 @@ async function start() {
       }
       else response.destroy(error);
     } finally {
-      if (store) {
+      if (store && !resetCompleted) {
         try {
           await store.recordRequest(responseStatus, performance.now() - startedAt);
         } catch (error) {

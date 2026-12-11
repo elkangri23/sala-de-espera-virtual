@@ -1,6 +1,9 @@
 const METRIC_DEFINITIONS = [
   ['queue_waiting_tickets', 'gauge', 'Tickets que esperan su admisión.'],
+  ['queue_oldest_wait_seconds', 'gauge', 'Tiempo que lleva esperando el ticket más antiguo de la cola.'],
   ['queue_max_waiting_tickets', 'gauge', 'Límite configurado de tickets en espera.'],
+  ['queue_join_rejected_full_total', 'counter', 'Solicitudes de turno rechazadas porque la cola alcanzó su máximo.'],
+  ['queue_join_rejected_closed_total', 'counter', 'Solicitudes nuevas de turno rechazadas porque la cola está cerrada.'],
   ['queue_waiting_timeout_seconds', 'gauge', 'Tiempo máximo sin actividad para un ticket en espera.'],
   ['queue_admitted_tickets', 'gauge', 'Tickets con un permiso de admisión vigente.'],
   ['queue_entered_tickets_total', 'counter', 'Tickets que han consumido su permiso.'],
@@ -22,7 +25,10 @@ export function formatPrometheusMetrics(state, eventId) {
   const { config, metrics } = state;
   const values = [
     metrics.waiting,
+    metrics.oldestWaitingSeconds,
     config.maxWaitingTickets,
+    metrics.rejectedFull,
+    metrics.rejectedClosed,
     config.waitingTimeoutSeconds,
     metrics.admitted,
     metrics.entered,

@@ -6,9 +6,14 @@ services:
       - STORAGE=redis
       - REDIS_URL=redis://redis:6379
       - EVENT_ID=sala-espera-compose
+      - CAPACITY
       - ACCEPTING
+      - PAUSED
       - MAX_WAITING_TICKETS
       - WAITING_TIMEOUT_SECONDS
+      - ADMISSIONS_PER_SECOND
+      - PERMIT_TTL_SECONDS
+      - REDIS_EVENT_IDLE_TTL_SECONDS
       - ADMIN_TOKEN
       - ALLOWED_EVENT_IDS
       - TERMINAL_RETENTION_DAYS

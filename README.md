@@ -60,16 +60,19 @@ El proyecto incluye una simulación local con interfaz web, una API HTTP en Node
 npm start
 ```
 
-Abre <http://localhost:3000>. Puedes ajustar el aforo, las admisiones por segundo y la vigencia del permiso desde «Configuración de la simulación». Usa «Cambiar de actividad» en la página o `?event=concierto-b` para abrir una actividad aislada llamada `concierto-b`; cada actividad conserva su propia cola y configuración. El botón «Copiar enlace de esta actividad» prepara una URL compartible con solo el identificador de actividad. El identificador admite letras, números, punto, guion y guion bajo, hasta 64 caracteres. Para limitar los IDs aceptados, define `ALLOWED_EVENT_IDS` como una lista separada por comas; admite IDs exactos y prefijos con `*` (por ejemplo, `concierto-a,prueba-*`). El ID predeterminado de `EVENT_ID` siempre queda permitido. Si se omite la lista, se aceptan todos los IDs válidos, adecuado para pruebas locales.
+Abre <http://localhost:3000>. Puedes ajustar el aforo, las admisiones por segundo y la vigencia del permiso desde «Configuración de la simulación». Usa «Cambiar de actividad» en la página o `?event=concierto-b` para abrir una actividad aislada llamada `concierto-b`; cada actividad conserva su propia cola y configuración. El botón «Copiar enlace de esta actividad» prepara una URL compartible con solo el identificador de actividad. El identificador admite letras, números, punto, guion y guion bajo, hasta 64 caracteres. Para limitar los IDs aceptados, define `ALLOWED_EVENT_IDS` como una lista separada por comas; admite IDs exactos y prefijos con `*` (por ejemplo, `concierto-a,prueba-*`). El ID predeterminado de `EVENT_ID` siempre queda permitido. Si se omite la lista, se aceptan todos los IDs válidos, adecuado para pruebas locales. En modo `memory`, el servidor conserva cada instancia de actividad hasta que se reinicia; el límite predeterminado es 1000 por proceso y `MAX_MEMORY_EVENTS` permite ajustarlo entre 1 y 100000. Reiniciar libera el límite y descarta todos los turnos y métricas en memoria. Al alcanzarlo, las nuevas actividades responden HTTP 429; las existentes siguen funcionando.
 
-En despliegues públicos, define `ADMIN_TOKEN` para exigir autorización al cambiar los ajustes de la simulación. La interfaz incluye un campo de contraseña con controles para mostrarlo u ocultarlo; al cerrar el panel, el token vuelve a quedar oculto. Se conserva solo en la sesión actual del navegador; «Olvidar token guardado» borra esa copia de la pestaña, sin cambiar el secreto del servidor. Si `ADMIN_TOKEN` está vacío o no se configura, los ajustes siguen abiertos para facilitar el desarrollo local. En PowerShell puedes proteger la API Node antes de arrancarla:
+El ID de actividad aparece en el título de la pestaña para distinguir salas abiertas en paralelo. El panel indica la hora de la última respuesta válida del estado; si se pierde la conexión, esa hora permite reconocer cuándo se actualizaron por última vez las métricas visibles.
+
+En despliegues públicos, define `ADMIN_TOKEN` para autorizar los cambios de configuración. También puedes activar `REQUIRE_ADMIN_TOKEN=true` para que esas operaciones respondan HTTP 401 incluso si olvidaste configurar el secreto; ningún token será válido hasta que definas `ADMIN_TOKEN`. La interfaz incluye un campo de contraseña con controles para mostrarlo u ocultarlo; al terminar de guardar o reiniciar, cerrar el panel, cambiar a otra pestaña o salir de la página, el token vuelve a quedar oculto. Se conserva solo en la sesión actual del navegador; «Olvidar token guardado» borra esa copia de la pestaña, sin cambiar el secreto del servidor. Si el servidor lo rechaza con HTTP 401, la copia guardada se elimina y el campo queda listo para corregirlo. Si `ADMIN_TOKEN` está vacío y `REQUIRE_ADMIN_TOKEN` no está activado, los ajustes siguen abiertos para facilitar el desarrollo local. En PowerShell puedes proteger la API Node antes de arrancarla:
 
 ```powershell
 $env:ADMIN_TOKEN = 'elige-un-secreto-largo'
+$env:REQUIRE_ADMIN_TOKEN = 'true'
 npm start
 ```
 
-Docker Compose reenvía desde el entorno del host `CAPACITY`, `ACCEPTING`, `PAUSED`, `MAX_WAITING_TICKETS`, `WAITING_TIMEOUT_SECONDS`, `ADMISSIONS_PER_SECOND`, `PERMIT_TTL_SECONDS`, `REDIS_EVENT_IDLE_TTL_SECONDS`, `ADMIN_TOKEN`, `ALLOWED_EVENT_IDS` y `TERMINAL_RETENTION_DAYS`. Por ejemplo, para limitar actividades en Compose, en PowerShell define `$env:ALLOWED_EVENT_IDS = 'sala-espera-compose,prueba-*'` antes de levantarlo; si no defines la variable, seguirá aceptando cualquier ID válido. Para proteger los ajustes, define `$env:ADMIN_TOKEN` antes de `docker compose up --build`. Para desarrollo local con Wrangler, puedes definir `ADMIN_TOKEN` en `.dev.vars`; ese archivo queda excluido de Git. En Cloudflare, configura `ADMIN_TOKEN` como un secreto del Worker desde el panel y escribe el mismo valor en el campo del panel de la aplicación. No guardes el secreto en `wrangler.jsonc` ni en el repositorio.
+Docker Compose reenvía desde el entorno del host `CAPACITY`, `ACCEPTING`, `PAUSED`, `MAX_WAITING_TICKETS`, `WAITING_TIMEOUT_SECONDS`, `ADMISSIONS_PER_SECOND`, `PERMIT_TTL_SECONDS`, `REDIS_EVENT_IDLE_TTL_SECONDS`, `ADMIN_TOKEN`, `REQUIRE_ADMIN_TOKEN`, `ALLOWED_EVENT_IDS` y `TERMINAL_RETENTION_DAYS`. Por ejemplo, para limitar actividades en Compose, en PowerShell define `$env:ALLOWED_EVENT_IDS = 'sala-espera-compose,prueba-*'` antes de levantarlo; si no defines la variable, seguirá aceptando cualquier ID válido. Para proteger los ajustes, define `$env:ADMIN_TOKEN` antes de `docker compose up --build`; usa `REQUIRE_ADMIN_TOKEN=true` si quieres que el servicio quede cerrado cuando falte el token. Para desarrollo local con Wrangler, puedes definir `ADMIN_TOKEN` en `.dev.vars`; ese archivo queda excluido de Git. En Cloudflare, configura `ADMIN_TOKEN` como un secreto del Worker desde el panel y escribe el mismo valor en el campo del panel de la aplicación. El despliegue de Wrangler exige ese token por defecto; `npm run edge:dev` desactiva el requisito solo en local. No guardes el secreto en `wrangler.jsonc` ni en el repositorio.
 
 Para levantar la API tradicional y Redis persistente con un único comando, usa:
 
@@ -78,6 +81,14 @@ docker compose up --build
 ```
 
 La interfaz queda en <http://localhost:3000>. Detén los contenedores con `docker compose down`; el volumen `redis-data` conserva la cola entre reinicios.
+
+Para observar dos procesos Node conectados a la misma cola Redis, deja Compose activo y abre otra terminal:
+
+```bash
+docker compose run --rm -e PORT=3001 -p 127.0.0.1:3001:3001 api
+```
+
+La segunda instancia usa la misma configuración y Redis que la primera; queda disponible en <http://localhost:3001>. Envía peticiones a ambas con el mismo `?event=...` para comprobar que comparten los turnos y las métricas de esa actividad. Al detener la segunda instancia, Docker elimina su contenedor temporal.
 
 En otra terminal, genera visitantes de prueba y un resumen de latencia, errores y reintentos idempotentes:
 
@@ -89,9 +100,11 @@ El generador hace una ráfaga de entradas, repite cada entrada con la misma iden
 
 Añade `--progress` para mostrar el avance de las fases en `stderr`; la salida JSON de `stdout` se mantiene limpia. El comparador acepta la misma opción y retransmite el progreso de cada ejecución.
 
+Si una respuesta JSON incluye el campo `code`, cada muestra conserva el valor en `responseCode`. El generador separa `MEMORY_EVENT_LIMIT` de los rechazos por cola llena en `requests.memoryEventLimitResponses`; el comparador agrega ese contador para cada arquitectura.
+
 `requests.non2xx` cuenta todas las respuestas HTTP fuera del rango 2xx, incluidos los rechazos 409 y 429 esperados. Los timeouts, que no reciben un estado HTTP, se cuentan por separado en `requests.timedOut`.
 
-Para verificar la cola limitada, añade `--allow-full`: las respuestas HTTP 429 a nuevos turnos se contabilizan como rechazos esperados y la ejecución comprueba que la espera no supera `maxWaitingTickets`. Si no se crea ningún turno nuevo porque la cola ya estaba llena, el ritmo de admisión aparece como «No aplica»; cuando sí se crean turnos, esa comprobación sigue siendo obligatoria. Sin esa opción, un 429 marca la ejecución como fallida.
+Para verificar la cola limitada, añade `--allow-full`: las respuestas HTTP 429 a nuevos turnos se contabilizan como rechazos esperados y la ejecución comprueba que la espera no supera `maxWaitingTickets`. Si no se crea ningún turno nuevo porque la cola ya estaba llena, el ritmo de admisión aparece como «No aplica»; cuando sí se crean turnos, esa comprobación sigue siendo obligatoria. Las respuestas con código `MEMORY_EVENT_LIMIT` se identifican aparte y siempre marcan la ejecución como fallida, aunque uses `--allow-full`.
 
 Para simular una actividad con la cola cerrada, añade `--allow-closed`: los HTTP 409 de `POST /api/join` se contabilizan como rechazos esperados y se comprueba que todos los visitantes recibieron esa respuesta. Si no se admite a nadie, el ritmo aparece como «No aplica». Puedes combinarlo con `--allow-full` cuando el escenario pueda encontrar ambas condiciones.
 
@@ -117,7 +130,7 @@ En Node.js con Redis, una actividad sin solicitudes se retira de la memoria y ci
 
 ### Versión edge con Cloudflare Workers
 
-La implementación edge expone las mismas rutas que la API tradicional. Cada actividad se enruta a un Durable Object con estado SQLite y un alarm persistente que controla el ritmo de admisión. Wrangler usa almacenamiento local para desarrollo; no hace falta levantar Redis. `EVENT_ID` determina la actividad predeterminada y `?event=...` selecciona actividades aisladas. Antes de publicar, define `ALLOWED_EVENT_IDS` en `wrangler.jsonc` con los eventos y prefijos autorizados para evitar que una URL cree una actividad arbitraria.
+La implementación edge expone las mismas rutas que la API tradicional. Cada actividad se enruta a un Durable Object con estado SQLite y un alarm persistente que controla el ritmo de admisión. Wrangler usa almacenamiento local para desarrollo; no hace falta levantar Redis. `EVENT_ID` determina la actividad predeterminada y `?event=...` selecciona actividades aisladas. `npm run edge:dev` habilita IDs dinámicos para los ejemplos locales; el despliegue usa una lista restringida que se puede ampliar en `wrangler.jsonc`.
 
 ```bash
 npm install
@@ -130,7 +143,7 @@ Abre <http://localhost:8787>. Puedes enviar la misma carga de visitantes a esta 
 npm run load -- --url http://localhost:8787 --event prueba-1 --users 50 --concurrency 10 --polls 3
 ```
 
-La configuración del Durable Object, los assets, sus migraciones SQLite y los valores iniciales están en `wrangler.jsonc`. Para publicar en una cuenta Cloudflare autenticada, ejecuta `npm run edge:deploy`.
+La configuración del Durable Object, los assets, sus migraciones SQLite y los valores iniciales están en `wrangler.jsonc`. El despliegue solo permite la actividad predeterminada `sala-espera-demo-v1`; antes de publicar, amplía `ALLOWED_EVENT_IDS` con los eventos y prefijos autorizados. `npm run edge:dev` habilita el comodín solo para el entorno local, para que las actividades de ejemplo y las cargas de prueba sigan funcionando. Para publicar en una cuenta Cloudflare autenticada, ejecuta `npm run edge:deploy`.
 
 Con ambas API en marcha, ejecuta el mismo escenario de forma secuencial contra cada una y guarda los informes:
 
@@ -180,7 +193,7 @@ Como orden de magnitud, la ejecución local de 200 visitantes hizo 1202 llamadas
 
 Por tanto, el prototipo identifica los componentes y medidores que afectan al coste, pero no declara ganadora a ninguna arquitectura en precio. Las tarifas cambian y deben revisarse antes de desplegar; precios oficiales consultados el 10-12-2026: [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) y [Redis Cloud](https://redis.io/pricing/).
 
-Los valores iniciales también se pueden cambiar con `PORT`, `CAPACITY`, `MAX_WAITING_TICKETS`, `WAITING_TIMEOUT_SECONDS`, `ADMISSIONS_PER_SECOND`, `PERMIT_TTL_SECONDS`, `ACCEPTING` (`true` por defecto) y `PAUSED` (`false` por defecto). En Compose, `PORT` permanece en 3000 para que coincidan el puerto publicado y el chequeo de salud. El máximo de espera predeterminado es 10000 y puede ajustarse entre 1 y 1000000; también se cambia desde el panel de operador. Los turnos en espera caducan tras 900 segundos sin actividad por defecto; cada consulta de turno renueva la actividad y el límite configurable va de 60 a 86400 segundos. El valor se puede cambiar desde el panel de operador. Por ejemplo:
+Los valores iniciales también se pueden cambiar con `PORT`, `CAPACITY`, `MAX_WAITING_TICKETS`, `WAITING_TIMEOUT_SECONDS`, `ADMISSIONS_PER_SECOND`, `PERMIT_TTL_SECONDS`, `ACCEPTING` (`true` por defecto), `PAUSED` (`false` por defecto) y `REQUIRE_ADMIN_TOKEN` (`false` en Node.js si no se configura). El `wrangler.jsonc` activa `REQUIRE_ADMIN_TOKEN` para el despliegue; `npm run edge:dev` lo desactiva solo en local. En Compose, `PORT` permanece en 3000 para que coincidan el puerto publicado y el chequeo de salud. El máximo de espera predeterminado es 10000 y puede ajustarse entre 1 y 1000000; también se cambia desde el panel de operador. Los turnos en espera caducan tras 900 segundos sin actividad por defecto; cada consulta de turno renueva la actividad y el límite configurable va de 60 a 86400 segundos. El valor se puede cambiar desde el panel de operador. Por ejemplo:
 
 ```bash
 CAPACITY=5 WAITING_TIMEOUT_SECONDS=600 ADMISSIONS_PER_SECOND=1 PERMIT_TTL_SECONDS=20 npm start
@@ -192,13 +205,17 @@ En PowerShell, usa `$env:CAPACITY=5` (y los nombres equivalentes) antes de `npm 
 
 El contrato OpenAPI 3.1 de las rutas, parámetros, respuestas, errores y modelos está en [`openapi.yaml`](openapi.yaml).
 
+Las rutas conocidas responden HTTP 405 si se usan con un método no admitido e incluyen el encabezado `Allow` con los métodos disponibles. Node.js y Cloudflare Worker comparten la misma tabla de rutas para mantener ese comportamiento alineado.
+
 `WAITING_TIMEOUT_SECONDS` configura la caducidad por inactividad en Node.js, Docker Compose y Wrangler (900 segundos por defecto, de 60 a 86400). Las consultas de `GET /api/tickets/:id` renuevan el turno; los turnos inactivos se marcan como caducados y cuentan en `queue_expired_tickets_total`. La interfaz distingue esta caducidad de la de un permiso de admisión y muestra el total de caducados en el panel. `queue_join_rejected_full_total` y `queue_join_rejected_closed_total` cuentan las solicitudes nuevas rechazadas por saturación y por cierre de cola; `queue_waiting_timeout_seconds` expone el límite de inactividad y `queue_oldest_wait_seconds` el tiempo acumulado del turno más antiguo.
 
 La API y los recursos estáticos incluyen una política CSP que limita scripts, estilos, fuentes y conexiones; también prohíben el framing, el sniffing de tipos MIME y el acceso del navegador a cámara, micrófono y geolocalización.
 
-El panel muestra cuántas solicitudes nuevas se rechazaron porque la cola estaba llena o cerrada; ambos contadores se reinician junto con las métricas de la actividad.
+El panel muestra cuántas solicitudes nuevas se rechazaron porque la cola estaba llena o cerrada; ambos contadores se reinician junto con las métricas de la actividad. También distingue los turnos admitidos con permiso vigente de las entradas cuyo permiso ya se consumió.
 
 `POST /api/join` y `PATCH /api/settings` requieren `Content-Type: application/json` para sus cuerpos; si se envían con otro tipo, responden HTTP 415. El contrato completo está en [`openapi.yaml`](openapi.yaml).
+
+Las rutas de turno reciben UUID. Los IDs mal formados responden HTTP 400 antes de consultar el almacenamiento; un UUID válido sin turno correspondiente responde HTTP 404.
 
 - `GET /api/state`: configuración y métricas de la simulación, incluida la antigüedad del turno más antiguo en segundos.
 - `GET /api/metrics`: métricas agregadas en formato Prometheus 0.0.4 para scraping; admite el mismo parámetro `?event=...` que el resto de rutas.
@@ -214,15 +231,15 @@ El panel muestra cuántas solicitudes nuevas se rechazaron porque la cola estaba
 
 El límite de admisiones se aplica por ventana de segundo de reloj y por actividad en los tres almacenamientos; la implementación en memoria mantiene el mismo contador que Redis y Durable Objects.
 
-Cuando `ADMIN_TOKEN` está configurado, `PATCH /api/settings` y `POST /api/reset` requieren `Authorization: Bearer <token>` y responden HTTP 401 si falta o no coincide. El panel pide confirmación antes de reiniciar la actividad. El token no forma parte del JSON de ajustes ni de la respuesta de la API.
+Cuando `ADMIN_TOKEN` está configurado, `PATCH /api/settings` y `POST /api/reset` requieren `Authorization: Bearer <token>` y responden HTTP 401 si falta o no coincide. Con `REQUIRE_ADMIN_TOKEN=true`, también responden HTTP 401 si el secreto no se ha configurado; así ningún operador puede hacer cambios accidentalmente en un despliegue sin secreto. El panel pide confirmación antes de reiniciar la actividad. El token no forma parte del JSON de ajustes ni de la respuesta de la API.
 
 Los detalles de turnos consumidos, caducados y cancelados se eliminan automáticamente después del plazo definido en `TERMINAL_RETENTION_DAYS`, cuyo valor predeterminado es siete días. Configura un entero de 1 a 365 días en el entorno de Node.js/Docker Compose o en `wrangler.jsonc`; los valores ausentes o inválidos vuelven a siete días. Las métricas acumuladas se conservan; el total de admisiones consumidas sigue contando para el aforo aunque se elimine el detalle del turno. Por eso, consultar un turno terminado después de ese plazo devuelve HTTP 404.
 
-La interfaz permite salir de la fila antes de la admisión. La cancelación libera la posición de espera inmediatamente, aparece en la métrica «Salieron» y el mismo navegador puede pedir un turno nuevo; después de la admisión, el sistema devuelve HTTP 409 para no liberar una plaza mientras el permiso aún está vigente. Desde la configuración también se puede cerrar la cola a nuevos turnos o pausar las admisiones: cerrar la cola conserva y sigue procesando los turnos existentes, mientras que pausar detiene su avance. Los permisos ya emitidos conservan su caducidad; la pantalla muestra una cuenta atrás aproximada mientras el permiso está vigente y destaca en rojo los últimos diez segundos. Para turnos dentro de las plazas disponibles, la pantalla muestra una orientación de espera basada en el ritmo configurado. No da una ETA cuando la pausa está activa, el aforo está completo o las plazas disponibles no alcanzan la posición del turno; si pierde la conexión, avisa que la estimación se actualizará al restablecerla. El panel muestra cuánto lleva esperando el turno más antiguo y registra hasta 60 lecturas recientes de personas esperando y plazas ocupadas; conserva el historial separado por actividad al recargar dentro de la misma pestaña, permite descargarlo como CSV (incluye la antigüedad de la espera más larga) o limpiarlo sin alterar la cola. También se limpia al reiniciar la actividad desde el panel. El navegador conserva el identificador de turno ante errores temporales, limita cada solicitud a ocho segundos, espacia los sondeos cuando el servicio falla y los pausa mientras la pestaña está oculta. Cuando el navegador detecta una desconexión, la interfaz lo anuncia; al detectar que vuelve la conexión, consulta la sala inmediatamente. Si el navegador bloquea `localStorage`, conserva el turno en memoria y avisa de que puede perderse al recargar; si bloquea `sessionStorage`, avisa de que el historial y el token guardados en la sesión pueden perderse al recargar.
+La interfaz permite salir de la fila antes de la admisión. La cancelación libera la posición de espera inmediatamente, aparece en la métrica «Salieron» y el mismo navegador puede pedir un turno nuevo; después de la admisión, el sistema devuelve HTTP 409 para no liberar una plaza mientras el permiso aún está vigente. Desde la configuración también se puede cerrar la cola a nuevos turnos o pausar las admisiones: cerrar la cola conserva y sigue procesando los turnos existentes, mientras que pausar detiene su avance. Los permisos ya emitidos conservan su caducidad; la pantalla muestra una cuenta atrás aproximada mientras el permiso está vigente y destaca en rojo los últimos diez segundos. Para turnos dentro de las plazas disponibles, la pantalla muestra una orientación de espera basada en el ritmo configurado. No da una ETA cuando la pausa está activa, el aforo está completo o las plazas disponibles no alcanzan la posición del turno; si pierde la conexión, avisa que la estimación se actualizará al restablecerla. El panel muestra cuánto lleva esperando el turno más antiguo y registra hasta 60 lecturas recientes de personas esperando, plazas ocupadas y entradas consumidas; conserva el historial separado por actividad al recargar dentro de la misma pestaña, permite descargarlo como CSV (incluye la antigüedad de la espera más larga) o limpiarlo sin alterar la cola. También se limpia al reiniciar la actividad desde el panel. El navegador conserva el identificador de turno ante errores temporales, limita cada solicitud a ocho segundos, espacia los sondeos cuando el servicio falla y los pausa mientras la pestaña está oculta. Cuando el navegador detecta una desconexión, la interfaz lo anuncia; al detectar que vuelve la conexión, consulta la sala inmediatamente. Si el navegador bloquea `localStorage`, conserva el turno en memoria y avisa de que puede perderse al recargar; si bloquea `sessionStorage`, avisa de que el historial y el token guardados en la sesión pueden perderse al recargar.
 
-La exportación CSV del historial incluye admisiones con permiso vigente, caducidades, cancelaciones, rechazos por cola llena o cerrada y errores, además de espera, aforo y antigüedad de la espera más larga. Las muestras guardadas por versiones anteriores dejan vacías las columnas nuevas.
+La exportación CSV del historial incluye admisiones con permiso vigente, entradas consumidas, caducidades, cancelaciones, rechazos por cola llena o cerrada y errores, además de espera, aforo y antigüedad de la espera más larga. Las muestras guardadas por versiones anteriores dejan vacías las columnas nuevas.
 
-El gráfico histórico compara la fila en espera y las plazas ocupadas con una línea discontinua del aforo, que cambia junto con la configuración. También muestra la hora de la primera y la última lectura guardadas para identificar el intervalo representado.
+El gráfico histórico compara la fila en espera, las plazas ocupadas y las entradas consumidas con una línea discontinua del aforo, que cambia junto con la configuración. La distancia horizontal representa el tiempo transcurrido entre lecturas; un corte en las líneas señala que faltaron lecturas durante más de dos intervalos normales de sondeo. También muestra la hora de la primera y la última lectura guardadas para identificar el intervalo representado.
 
 ## Terminado cuando
 

@@ -4,8 +4,8 @@ info:
   version: 1.0.0
   description: >-
     API compartida por el servicio Node.js y el Worker de Cloudflare. El parámetro
-    `event` selecciona una actividad aislada. `ADMIN_TOKEN` puede proteger las
-    operaciones de configuración y reinicio según el despliegue.
+    `event` selecciona una actividad aislada. `ADMIN_TOKEN` y
+    `REQUIRE_ADMIN_TOKEN` controlan la autenticación de las operaciones de operador.
 servers:
   - url: http://localhost:3000
     description: API Node.js local
@@ -35,10 +35,14 @@ paths:
             'text/plain; version=0.0.4; charset=utf-8':
               schema:
                 type: string
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/ForbiddenActivity'
+        '429':
+          $ref: '#/components/responses/MemoryActivityLimit'
         '503':
           $ref: '#/components/responses/Unavailable'
 
@@ -55,10 +59,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/State'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/ForbiddenActivity'
+        '429':
+          $ref: '#/components/responses/MemoryActivityLimit'
         '503':
           $ref: '#/components/responses/Unavailable'
 
@@ -79,6 +87,7 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [clientId]
               properties:
                 clientId:
@@ -93,6 +102,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Ticket'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
         '400':
           $ref: '#/components/responses/BadRequest'
         '415':
@@ -106,7 +117,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '429':
-          description: La cola ha alcanzado el máximo de turnos en espera.
+          description: La cola está llena o se alcanzó el límite por proceso de actividades en modo memory.
           content:
             application/json:
               schema:
@@ -122,6 +133,7 @@ paths:
         description: ID devuelto al crear el turno.
         schema:
           type: string
+          format: uuid
       - $ref: '#/components/parameters/event'
     get:
       tags: [Turnos]
@@ -134,12 +146,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Ticket'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/ForbiddenActivity'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/MemoryActivityLimit'
         '503':
           $ref: '#/components/responses/Unavailable'
     delete:
@@ -155,6 +171,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Ticket'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
@@ -167,6 +185,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TicketConflict'
+        '429':
+          $ref: '#/components/responses/MemoryActivityLimit'
         '503':
           $ref: '#/components/responses/Unavailable'
 
@@ -178,6 +198,7 @@ paths:
         description: ID devuelto al crear el turno.
         schema:
           type: string
+          format: uuid
       - $ref: '#/components/parameters/event'
     post:
       tags: [Turnos]
@@ -194,6 +215,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Ticket'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
@@ -206,6 +229,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TicketConflict'
+        '429':
+          $ref: '#/components/responses/MemoryActivityLimit'
         '503':
           $ref: '#/components/responses/Unavailable'
 
@@ -219,7 +244,7 @@ paths:
         `maxWaitingTickets` limita los tickets que siguen esperando.
         `waitingTimeoutSeconds` caduca turnos en espera tras ese periodo sin consultas del visitante.
         `capacity` y `maxWaitingTickets` no se pueden reducir por debajo de la ocupación o la cola actuales.
-        Si `ADMIN_TOKEN` está configurado, se exige autenticación Bearer.
+        Se exige autenticación Bearer si `ADMIN_TOKEN` está configurado o `REQUIRE_ADMIN_TOKEN` es true.
       security:
         - bearerAuth: []
         - {}
@@ -238,6 +263,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/State'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
         '400':
           $ref: '#/components/responses/BadRequest'
         '415':
@@ -252,6 +279,8 @@ paths:
                 $ref: '#/components/schemas/Error'
         '403':
           $ref: '#/components/responses/ForbiddenActivity'
+        '429':
+          $ref: '#/components/responses/MemoryActivityLimit'
         '503':
           $ref: '#/components/responses/Unavailable'
 
@@ -261,8 +290,8 @@ paths:
       summary: Borrar los turnos y reiniciar las métricas de una actividad
       description: >-
         Conserva la configuración. Una petición completada no se incluye en el nuevo
-        periodo de métricas; los intentos fallidos sí se contabilizan. Si `ADMIN_TOKEN`
-        está configurado, se exige autenticación Bearer.
+        periodo de métricas; los intentos fallidos sí se contabilizan. Se exige
+        autenticación Bearer si `ADMIN_TOKEN` está configurado o `REQUIRE_ADMIN_TOKEN` es true.
       security:
         - bearerAuth: []
         - {}
@@ -275,10 +304,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/State'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/ForbiddenActivity'
+        '429':
+          $ref: '#/components/responses/MemoryActivityLimit'
         '503':
           $ref: '#/components/responses/Unavailable'
 
@@ -302,10 +335,14 @@ paths:
                   storage:
                     type: string
                     enum: [memory, redis, cloudflare-durable-objects]
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/ForbiddenActivity'
+        '429':
+          $ref: '#/components/responses/MemoryActivityLimit'
         '503':
           $ref: '#/components/responses/Unavailable'
 
@@ -314,7 +351,7 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      description: Token definido en `ADMIN_TOKEN`; solo se exige si la variable está configurada.
+      description: Token definido en `ADMIN_TOKEN`; se exige si está configurado o si `REQUIRE_ADMIN_TOKEN` es true.
   parameters:
     event:
       name: event
@@ -327,6 +364,17 @@ components:
         maxLength: 64
         pattern: '^[a-zA-Z0-9._-]{1,64}$'
   responses:
+    MethodNotAllowed:
+      description: El método HTTP no está permitido en esta ruta; `Allow` enumera los métodos aceptados.
+      headers:
+        Allow:
+          description: Métodos HTTP aceptados para esta ruta.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     BadRequest:
       description: Parámetro, identificador o cuerpo no válido; los cuerpos JSON aceptan hasta 16 KiB.
       content:
@@ -345,6 +393,18 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    MemoryActivityLimit:
+      description: El modo memory alcanzó el máximo por proceso configurado por `MAX_MEMORY_EVENTS`; reiniciar el servidor libera el límite y descarta el estado en memoria.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, code]
+            properties:
+              error:
+                type: string
+              code:
+                const: MEMORY_EVENT_LIMIT
     NotFound:
       description: No existe ese turno.
       content:
@@ -452,6 +512,7 @@ components:
           type: boolean
     SettingsUpdate:
       type: object
+      additionalProperties: false
       properties:
         capacity:
           type: integer

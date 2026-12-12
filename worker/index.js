@@ -3,6 +3,8 @@ import { terminalRetentionMilliseconds } from '../src/retention.js';
 import { formatPrometheusMetrics } from '../src/prometheus.js';
 import { CapacityConflictError, validateSettingsUpdate, WaitingLimitConflictError } from '../src/settings-validation.js';
 import { SECURITY_HEADERS } from '../src/security-headers.js';
+import { allowedMethodsForPath, isValidTicketId } from '../src/http-methods.js';
+import { validateJoinPayload } from '../src/request-validation.js';
 
 const DEFAULTS = {
   capacity: 10,
@@ -53,9 +55,35 @@ export default {
       return apiError('Esta actividad no está permitida por ALLOWED_EVENT_IDS.', 403);
     }
 
+    const allowedMethods = allowedMethodsForPath(url.pathname);
+    if (!allowedMethods) return apiError('Ruta no encontrada.', 404);
+    if (!allowedMethods.includes(request.method)) {
+      return apiError('Método HTTP no permitido para esta ruta.', 405, {
+        allow: allowedMethods.join(', '),
+      });
+    }
+    const ticketRoute = url.pathname.match(/^\/api\/tickets\/([^/]+)(?:\/enter)?$/);
+    if (ticketRoute && !isValidTicketId(ticketRoute[1])) {
+      return apiError('El ID del turno debe ser un UUID válido.', 400);
+    }
+    if (request.method === 'POST' && url.pathname === '/api/join') {
+      try {
+        const validation = validateJoinPayload(await readJson(request.clone()));
+        if (validation.error) return apiError(validation.error, 400);
+      } catch (error) {
+        if (error instanceof UnsupportedMediaTypeError) return apiError(error.message, 415);
+        if (error instanceof ClientInputError) return apiError(error.message, 400);
+        throw error;
+      }
+    }
+
     const resetOperation = request.method === 'POST' && url.pathname === '/api/reset';
     const protectedMutation = (request.method === 'PATCH' && url.pathname === '/api/settings') || resetOperation;
-    if (protectedMutation && !hasValidAdminToken(request, env.ADMIN_TOKEN)) {
+    if (protectedMutation && !hasValidAdminToken(
+      request,
+      env.ADMIN_TOKEN,
+      booleanValue(env.REQUIRE_ADMIN_TOKEN, false),
+    )) {
       const action = resetOperation ? 'reiniciar la actividad' : 'cambiar la configuración';
       return apiError(`Se requiere un token de operador válido para ${action}.`, 401);
     }
@@ -67,10 +95,10 @@ export default {
   },
 };
 
-function apiError(message, status) {
+function apiError(message, status, headers = {}) {
   return withSecurityHeaders(Response.json(
     { error: message },
-    { status, headers: { 'cache-control': 'no-store' } },
+    { status, headers: { 'cache-control': 'no-store', ...headers } },
   ));
 }
 
@@ -130,9 +158,9 @@ export class QueueDurableObject extends DurableObject {
     const path = url.pathname;
     let responseStatus = 200;
     let resetCompleted = false;
-    const sendJson = (status, data) => {
+    const sendJson = (status, data, extraHeaders = {}) => {
       responseStatus = status;
-      return Response.json(data, { status, headers: { 'cache-control': 'no-store' } });
+      return Response.json(data, { status, headers: { 'cache-control': 'no-store', ...extraHeaders } });
     };
     const sendText = (status, data) => {
       responseStatus = status;
@@ -146,6 +174,12 @@ export class QueueDurableObject extends DurableObject {
     };
 
     try {
+      const allowedMethods = allowedMethodsForPath(path);
+      if (allowedMethods && !allowedMethods.includes(request.method)) {
+        return sendJson(405, { error: 'Método HTTP no permitido para esta ruta.' }, {
+          allow: allowedMethods.join(', '),
+        });
+      }
       await this.pruneTerminalTickets(Date.now());
       if (request.method === 'GET' && path === '/api/health') {
         this.ctx.storage.sql.exec('SELECT 1 AS ready').one();
@@ -159,21 +193,22 @@ export class QueueDurableObject extends DurableObject {
         return sendJson(200, await this.getState(Date.now()));
       }
       if (request.method === 'POST' && path === '/api/join') {
-        const { clientId } = await readJson(request);
-        if (typeof clientId !== 'string' || clientId.length < 8 || clientId.length > 100) {
-          return sendJson(400, { error: 'clientId debe tener entre 8 y 100 caracteres.' });
-        }
+        const { clientId, error } = validateJoinPayload(await readJson(request));
+        if (error) return sendJson(400, { error });
         const ticket = await this.join(clientId, Date.now());
         if (ticket?.joinError === 'closed') return sendJson(409, { error: 'Esta actividad no acepta turnos nuevos en este momento.' });
         if (ticket?.joinError === 'full') return sendJson(429, { error: 'La cola ha alcanzado el máximo de turnos en espera.' });
         return sendJson(200, ticket);
       }
-      if (request.method === 'GET' && path.startsWith('/api/tickets/')) {
-        const ticket = await this.getTicket(path.split('/').at(-1), Date.now());
+      if (request.method === 'GET' && /^\/api\/tickets\/[^/]+$/.test(path)) {
+        const id = path.split('/').at(-1);
+        if (!isValidTicketId(id)) return sendJson(400, { error: 'El ID del turno debe ser un UUID válido.' });
+        const ticket = await this.getTicket(id, Date.now());
         return ticket ? sendJson(200, ticket) : sendJson(404, { error: 'No existe ese turno.' });
       }
-      if (request.method === 'POST' && path.startsWith('/api/tickets/') && path.endsWith('/enter')) {
+      if (request.method === 'POST' && /^\/api\/tickets\/[^/]+\/enter$/.test(path)) {
         const id = path.split('/').at(-2);
+        if (!isValidTicketId(id)) return sendJson(400, { error: 'El ID del turno debe ser un UUID válido.' });
         const result = await this.enter(id, Date.now());
         if (result.status === 'not_found') return sendJson(404, { error: 'No existe ese turno.' });
         if (result.status === 'entered' || result.status === 'admitted') return sendJson(200, result.ticket);
@@ -184,6 +219,7 @@ export class QueueDurableObject extends DurableObject {
       }
       if (request.method === 'DELETE' && /^\/api\/tickets\/[^/]+$/.test(path)) {
         const id = path.split('/').at(-1);
+        if (!isValidTicketId(id)) return sendJson(400, { error: 'El ID del turno debe ser un UUID válido.' });
         const result = await this.cancel(id, Date.now());
         if (result.status === 'not_found') return sendJson(404, { error: 'No existe ese turno.' });
         if (result.status === 'conflict') {
@@ -224,6 +260,7 @@ export class QueueDurableObject extends DurableObject {
         this.ctx.storage.sql.exec('DELETE FROM clients');
         this.ctx.storage.sql.exec(`DELETE FROM sqlite_sequence WHERE name = 'tickets'`);
         this.ctx.storage.sql.exec('UPDATE counters SET value = 0');
+        await this.ctx.storage.deleteAlarm();
         this.nextTerminalCleanupAt = 0;
         const state = await this.getState(Date.now());
         resetCompleted = true;
@@ -490,7 +527,10 @@ export class QueueDurableObject extends DurableObject {
       const expirationCheck = expiration <= now ? now + 1000 : expiration;
       dueAt = dueAt === null ? expirationCheck : Math.min(dueAt, expirationCheck);
     }
-    if (dueAt === null) return;
+    if (dueAt === null) {
+      if (await this.ctx.storage.getAlarm() !== null) await this.ctx.storage.deleteAlarm();
+      return;
+    }
     const currentAlarm = await this.ctx.storage.getAlarm();
     if (currentAlarm === null || dueAt < currentAlarm) await this.ctx.storage.setAlarm(dueAt);
   }
@@ -597,8 +637,8 @@ function eventIsAllowed(eventId, env) {
       : eventId === rule);
 }
 
-function hasValidAdminToken(request, expectedToken) {
-  if (!expectedToken?.trim()) return true;
+function hasValidAdminToken(request, expectedToken, required) {
+  if (!expectedToken?.trim()) return !required;
   const suppliedToken = request.headers.get('authorization')?.match(/^Bearer (.+)$/i)?.[1];
   if (!suppliedToken) return false;
   const encoder = new TextEncoder();

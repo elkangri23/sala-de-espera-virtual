@@ -24,6 +24,8 @@
   ],
   "vars": {
     "EVENT_ID": "sala-espera-demo-v1",
+    "ALLOWED_EVENT_IDS": "sala-espera-demo-v1",
+    "REQUIRE_ADMIN_TOKEN": "true",
     "ACCEPTING": "true",
     "CAPACITY": "10",
     "MAX_WAITING_TICKETS": "10000",

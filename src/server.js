@@ -9,15 +9,19 @@ import { terminalRetentionMilliseconds } from './retention.js';
 import { formatPrometheusMetrics } from './prometheus.js';
 import { CapacityConflictError, validateSettingsUpdate, WaitingLimitConflictError } from './settings-validation.js';
 import { SECURITY_HEADERS } from './security-headers.js';
+import { allowedMethodsForPath, isValidTicketId } from './http-methods.js';
+import { validateJoinPayload } from './request-validation.js';
 
 const root = fileURLToPath(new URL('../public/', import.meta.url));
 const publicRoot = resolve(root);
 const MAX_JSON_BODY_BYTES = 16_384;
 const REDIS_EVENT_IDLE_TTL_MS = boundedInt(process.env.REDIS_EVENT_IDLE_TTL_SECONDS, 900, 86_400, 60) * 1000;
+const MAX_MEMORY_EVENTS = boundedInt(process.env.MAX_MEMORY_EVENTS, 1_000, 100_000);
 const port = positiveInt(process.env.PORT, 3000);
 const storageMode = process.env.STORAGE ?? 'memory';
 const defaultEventId = process.env.EVENT_ID || 'demo';
 const adminToken = process.env.ADMIN_TOKEN?.trim() || null;
+const requireAdminToken = booleanValue(process.env.REQUIRE_ADMIN_TOKEN, false);
 const terminalRetentionMs = terminalRetentionMilliseconds(process.env.TERMINAL_RETENTION_DAYS);
 const allowedEventRules = process.env.ALLOWED_EVENT_IDS === undefined
   ? null
@@ -50,7 +54,7 @@ function booleanValue(value, fallback) {
 }
 
 function hasValidAdminToken(request) {
-  if (!adminToken) return true;
+  if (!adminToken) return !requireAdminToken;
   const authorization = request.headers.authorization;
   const supplied = typeof authorization === 'string' ? authorization.match(/^Bearer (.+)$/i)?.[1] : null;
   if (!supplied) return false;
@@ -62,6 +66,7 @@ function hasValidAdminToken(request) {
 class ClientInputError extends Error {}
 class UnsupportedMediaTypeError extends Error {}
 class EventNotAllowedError extends Error {}
+class EventLimitError extends Error {}
 
 function eventIsAllowed(eventId) {
   if (allowedEventRules === null || eventId === defaultEventId) return true;
@@ -138,7 +143,12 @@ async function serveStatic(pathname, response) {
   try {
     const info = await stat(file);
     if (!info.isFile()) throw new Error('No es un archivo');
-    const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+    const types = {
+      '.html': 'text/html; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.js': 'text/javascript; charset=utf-8',
+      '.svg': 'image/svg+xml',
+    };
     const stream = createReadStream(file);
     stream.once('error', () => {
       if (response.headersSent) response.destroy();
@@ -175,6 +185,9 @@ async function start() {
     }
     let pending = storesByEvent.get(eventId);
     if (!pending) {
+      if (storageMode === 'memory' && storesByEvent.size >= MAX_MEMORY_EVENTS) {
+        throw new EventLimitError(`El modo memory alcanzó el límite de ${MAX_MEMORY_EVENTS} actividades por proceso. Reiniciar el servidor libera el límite y descarta todo el estado en memoria.`);
+      }
       pending = (async () => {
         const store = await createStore(eventId);
         await store.connect();
@@ -243,9 +256,46 @@ async function start() {
 
     let store;
     let resetCompleted = false;
+    let joinClientId;
     try {
       const requestedEventId = url.searchParams.get('event');
       const eventId = requestedEventId === null ? defaultEventId : requestedEventId;
+      if (!/^[a-zA-Z0-9._-]{1,64}$/.test(eventId)) {
+        throw new ClientInputError('event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).');
+      }
+      if (!eventIsAllowed(eventId)) {
+        throw new EventNotAllowedError('Esta actividad no está permitida por ALLOWED_EVENT_IDS.');
+      }
+      const allowedMethods = allowedMethodsForPath(pathname);
+      if (!allowedMethods) {
+        sendJson(404, { error: 'Ruta no encontrada.' });
+        return;
+      }
+      if (!allowedMethods.includes(request.method)) {
+        response.setHeader('allow', allowedMethods.join(', '));
+        sendJson(405, { error: 'Método HTTP no permitido para esta ruta.' });
+        return;
+      }
+      const ticketRoute = pathname.match(/^\/api\/tickets\/([^/]+)(?:\/enter)?$/);
+      if (ticketRoute && !isValidTicketId(ticketRoute[1])) {
+        sendJson(400, { error: 'El ID del turno debe ser un UUID válido.' });
+        return;
+      }
+      const protectedMutation = (request.method === 'PATCH' && pathname === '/api/settings') ||
+        (request.method === 'POST' && pathname === '/api/reset');
+      if (protectedMutation && !hasValidAdminToken(request)) {
+        const action = pathname === '/api/reset' ? 'reiniciar la actividad' : 'cambiar la configuración';
+        sendJson(401, { error: `Se requiere un token de operador válido para ${action}.` });
+        return;
+      }
+      if (request.method === 'POST' && pathname === '/api/join') {
+        const validation = validateJoinPayload(await readJson(request));
+        if (validation.error) {
+          sendJson(400, { error: validation.error });
+          return;
+        }
+        joinClientId = validation.clientId;
+      }
       store = await storeForEvent(eventId);
       store.lastUsedAt = Date.now();
       if (request.method === 'GET' && pathname === '/api/metrics') {
@@ -254,39 +304,40 @@ async function start() {
       } else if (request.method === 'GET' && pathname === '/api/state') {
         sendJson(200, await store.getState(Date.now()));
       } else if (request.method === 'POST' && pathname === '/api/join') {
-        const { clientId } = await readJson(request);
-        if (typeof clientId !== 'string' || clientId.length < 8 || clientId.length > 100) {
-          sendJson(400, { error: 'clientId debe tener entre 8 y 100 caracteres.' });
-        } else {
-          const ticket = await store.join(clientId, Date.now(), randomUUID());
-          if (ticket?.joinError === 'closed') sendJson(409, { error: 'Esta actividad no acepta turnos nuevos en este momento.' });
-          else if (ticket?.joinError === 'full') sendJson(429, { error: 'La cola ha alcanzado el máximo de turnos en espera.' });
+        const ticket = await store.join(joinClientId, Date.now(), randomUUID());
+        if (ticket?.joinError === 'closed') sendJson(409, { error: 'Esta actividad no acepta turnos nuevos en este momento.' });
+        else if (ticket?.joinError === 'full') sendJson(429, { error: 'La cola ha alcanzado el máximo de turnos en espera.' });
+        else sendJson(200, ticket);
+      } else if (request.method === 'GET' && /^\/api\/tickets\/[^/]+$/.test(pathname)) {
+        const id = pathname.split('/').at(-1);
+        if (!isValidTicketId(id)) sendJson(400, { error: 'El ID del turno debe ser un UUID válido.' });
+        else {
+          const ticket = await store.getTicket(id, Date.now());
+          if (!ticket) sendJson(404, { error: 'No existe ese turno.' });
           else sendJson(200, ticket);
         }
-      } else if (request.method === 'GET' && pathname.startsWith('/api/tickets/')) {
-        const ticket = await store.getTicket(pathname.split('/').at(-1), Date.now());
-        if (!ticket) sendJson(404, { error: 'No existe ese turno.' });
-        else sendJson(200, ticket);
-      } else if (request.method === 'POST' && pathname.startsWith('/api/tickets/') && pathname.endsWith('/enter')) {
+      } else if (request.method === 'POST' && /^\/api\/tickets\/[^/]+\/enter$/.test(pathname)) {
         const id = pathname.split('/').at(-2);
-        const result = await store.enter(id, Date.now());
-        if (result.status === 'not_found') sendJson(404, { error: 'No existe ese turno.' });
-        else if (result.status === 'entered' || result.status === 'admitted') sendJson(200, result.ticket);
-        else sendJson(409, {
-          error: 'El turno todavía no está admitido o el permiso ha caducado.',
-          ticket: await store.getTicket(id, Date.now()),
-        });
+        if (!isValidTicketId(id)) sendJson(400, { error: 'El ID del turno debe ser un UUID válido.' });
+        else {
+          const result = await store.enter(id, Date.now());
+          if (result.status === 'not_found') sendJson(404, { error: 'No existe ese turno.' });
+          else if (result.status === 'entered' || result.status === 'admitted') sendJson(200, result.ticket);
+          else sendJson(409, {
+            error: 'El turno todavía no está admitido o el permiso ha caducado.',
+            ticket: await store.getTicket(id, Date.now()),
+          });
+        }
       } else if (request.method === 'DELETE' && /^\/api\/tickets\/[^/]+$/.test(pathname)) {
         const id = pathname.split('/').at(-1);
-        const result = await store.cancel(id, Date.now());
-        if (result.status === 'not_found') sendJson(404, { error: 'No existe ese turno.' });
-        else if (result.status === 'conflict') sendJson(409, { error: 'Solo se puede salir de la fila antes de la admisión.', ticket: result.ticket });
-        else sendJson(200, result.ticket);
-      } else if (request.method === 'PATCH' && pathname === '/api/settings') {
-        if (!hasValidAdminToken(request)) {
-          sendJson(401, { error: 'Se requiere un token de operador válido para cambiar la configuración.' });
-          return;
+        if (!isValidTicketId(id)) sendJson(400, { error: 'El ID del turno debe ser un UUID válido.' });
+        else {
+          const result = await store.cancel(id, Date.now());
+          if (result.status === 'not_found') sendJson(404, { error: 'No existe ese turno.' });
+          else if (result.status === 'conflict') sendJson(409, { error: 'Solo se puede salir de la fila antes de la admisión.', ticket: result.ticket });
+          else sendJson(200, result.ticket);
         }
+      } else if (request.method === 'PATCH' && pathname === '/api/settings') {
         const body = await readJson(request);
         const { values, error } = validateSettingsUpdate(body);
         if (error) {
@@ -295,10 +346,6 @@ async function start() {
         }
         sendJson(200, await store.updateSettings(values));
       } else if (request.method === 'POST' && pathname === '/api/reset') {
-        if (!hasValidAdminToken(request)) {
-          sendJson(401, { error: 'Se requiere un token de operador válido para reiniciar la actividad.' });
-          return;
-        }
         const state = await store.reset();
         resetCompleted = true;
         sendJson(200, state);
@@ -311,11 +358,13 @@ async function start() {
       if (!response.headersSent) {
         const clientError = error instanceof ClientInputError || error instanceof UnsupportedMediaTypeError;
         const forbiddenEvent = error instanceof EventNotAllowedError;
+        const eventLimit = error instanceof EventLimitError;
         const settingsConflict = error instanceof CapacityConflictError || error instanceof WaitingLimitConflictError;
-        if (!clientError && !forbiddenEvent && !settingsConflict) console.error('Error en la API:', error.message);
+        if (!clientError && !forbiddenEvent && !eventLimit && !settingsConflict) console.error('Error en la API:', error.message);
         const clientStatus = error instanceof UnsupportedMediaTypeError ? 415 : 400;
-        sendJson(forbiddenEvent ? 403 : settingsConflict ? 409 : clientError ? clientStatus : 503, {
-          error: clientError ? error.message : 'El servicio no está disponible temporalmente.',
+        sendJson(forbiddenEvent ? 403 : eventLimit ? 429 : settingsConflict ? 409 : clientError ? clientStatus : 503, {
+          error: clientError || eventLimit ? error.message : 'El servicio no está disponible temporalmente.',
+          ...(eventLimit ? { code: 'MEMORY_EVENT_LIMIT' } : {}),
         });
       }
       else response.destroy(error);

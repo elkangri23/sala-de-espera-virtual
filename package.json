@@ -8,7 +8,7 @@
     "start": "node src/server.js",
     "load": "node scripts/load.mjs",
     "compare": "node scripts/compare.mjs",
-    "edge:dev": "wrangler dev --local",
+    "edge:dev": "wrangler dev --local --var \"ALLOWED_EVENT_IDS:*\" --var \"REQUIRE_ADMIN_TOKEN:false\"",
     "edge:deploy": "wrangler deploy"
   },
   "engines": {

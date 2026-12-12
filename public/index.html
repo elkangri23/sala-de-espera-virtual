@@ -4,7 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#102b36" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="Demo educativa de una sala de espera virtual con admisión gradual, límites de aforo y métricas en tiempo real." />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="es_ES" />
+    <meta property="og:title" content="Sala de espera virtual" />
+    <meta property="og:description" content="Controla el acceso a actividades con una fila virtual, admisión gradual y métricas de capacidad." />
     <title>Sala de espera virtual</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -14,7 +21,7 @@
           <span class="brand-mark" aria-hidden="true">↗</span>
           <span>turno<span class="brand-light">.demo</span></span>
         </a>
-        <span class="live"><span class="live-dot"></span><span id="admission-status" role="status" aria-live="polite" aria-atomic="true">ADMISIONES ACTIVAS</span></span>
+        <span class="live" data-connecting="true"><span class="live-dot"></span><span id="admission-status" role="status" aria-live="polite" aria-atomic="true">CONECTANDO…</span></span>
       </header>
 
       <section class="intro" aria-labelledby="page-title">
@@ -65,12 +72,14 @@
         <div class="stat"><span class="stat-value" id="full-rejections-count">—</span><span class="stat-label">RECHAZOS POR COLA LLENA</span></div>
         <div class="stat"><span class="stat-value" id="closed-rejections-count">—</span><span class="stat-label">RECHAZOS POR CIERRE</span></div>
         <div class="stat"><span class="stat-value" id="admitted-count">—</span><span class="stat-label">ADMITIDOS</span></div>
+        <div class="stat"><span class="stat-value" id="entered-count">—</span><span class="stat-label">ENTRADAS CONSUMIDAS</span></div>
         <div class="stat"><span class="stat-value" id="expired-count">—</span><span class="stat-label">CADUCADOS</span></div>
         <div class="stat"><span class="stat-value" id="cancelled-count">—</span><span class="stat-label">SALIERON</span></div>
         <div class="stat"><span class="stat-value" id="places-count">—</span><span class="stat-label">PLAZAS OCUPADAS</span></div>
         <div class="stat"><span class="stat-value" id="errors-count">—</span><span class="stat-label">ERRORES</span></div>
         <div class="stat"><span class="stat-value" id="latency-value">—</span><span class="stat-label">LATENCIA MEDIA</span></div>
       </section>
+      <p class="stats-updated">Última actualización: <time id="last-updated">Sin datos</time></p>
 
       <section class="queue-history" aria-labelledby="queue-history-title">
         <div class="history-head">
@@ -83,16 +92,18 @@
           <line class="chart-grid" x1="6" y1="60" x2="354" y2="60" />
           <line class="chart-grid" x1="6" y1="108" x2="354" y2="108" />
           <text id="history-max-label" class="chart-axis-label" x="8" y="10">0</text>
-          <polyline id="waiting-history-line" class="history-line history-waiting" points="" />
-          <polyline id="occupied-history-line" class="history-line history-occupied" points="" />
-          <polyline id="capacity-history-line" class="history-line history-capacity" points="" />
+          <path id="waiting-history-line" class="history-line history-waiting" d="" />
+          <path id="occupied-history-line" class="history-line history-occupied" d="" />
+          <path id="entered-history-line" class="history-line history-entered" d="" />
+          <path id="capacity-history-line" class="history-line history-capacity" d="" />
           <circle id="waiting-history-point" class="history-point history-waiting" cx="354" cy="108" r="3" visibility="hidden" />
           <circle id="occupied-history-point" class="history-point history-occupied" cx="354" cy="108" r="3" visibility="hidden" />
+          <circle id="entered-history-point" class="history-point history-entered" cx="354" cy="108" r="3" visibility="hidden" />
           <text class="chart-axis-label" x="8" y="117">0</text>
         </svg>
         <p id="history-time-range" class="history-time-range" aria-label="Intervalo de las lecturas"><time id="history-start-time">Sin datos</time><span aria-hidden="true">—</span><time id="history-end-time">Sin datos</time></p>
-        <div class="history-legend" aria-hidden="true"><span><i class="legend-waiting"></i>ESPERANDO</span><span><i class="legend-occupied"></i>PLAZAS OCUPADAS</span><span><i class="legend-capacity"></i>AFORO</span></div>
-        <p id="history-summary" class="history-summary">El gráfico mostrará hasta 60 lecturas mientras esta página permanezca abierta.</p>
+        <div class="history-legend" aria-hidden="true"><span><i class="legend-waiting"></i>ESPERANDO</span><span><i class="legend-occupied"></i>PLAZAS OCUPADAS</span><span><i class="legend-entered"></i>ENTRADAS CONSUMIDAS</span><span><i class="legend-capacity"></i>AFORO</span></div>
+        <p id="history-summary" class="history-summary">El gráfico mostrará hasta 60 lecturas mientras esta página permanezca abierta. La distancia horizontal representará el tiempo transcurrido.</p>
       </section>
 
       <details class="settings">

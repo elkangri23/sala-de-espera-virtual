@@ -137,6 +137,7 @@ const report = {
     non2xxResponses: { traditional: traditional.requests.non2xx, edge: edge.requests.non2xx },
     timedOutRequests: { traditional: traditional.requests.timedOut, edge: edge.requests.timedOut },
     queueLimitRejections: { traditional: traditional.requests.rejectedAtQueueLimit, edge: edge.requests.rejectedAtQueueLimit },
+    memoryEventLimitResponses: { traditional: traditional.requests.memoryEventLimitResponses, edge: edge.requests.memoryEventLimitResponses },
     closedQueueRejections: { traditional: traditional.requests.rejectedAtQueueClosed, edge: edge.requests.rejectedAtQueueClosed },
     idempotencyPassed: { traditional: traditional.checks.idempotencyPassed, edge: edge.checks.idempotencyPassed },
     capacityInvariantPassed: { traditional: traditional.checks.capacityInvariantPassed, edge: edge.checks.capacityInvariantPassed },
@@ -288,6 +289,7 @@ function aggregateLoads(reports) {
       non2xx: sum(reports.map((report) => report.requests.non2xx)),
       timedOut: sum(reports.map((report) => report.requests.timedOut)),
       rejectedAtQueueLimit: sum(reports.map((report) => report.requests.rejectedAtQueueLimit)),
+      memoryEventLimitResponses: sum(reports.map((report) => report.requests.memoryEventLimitResponses ?? 0)),
       rejectedAtQueueClosed: sum(reports.map((report) => report.requests.rejectedAtQueueClosed)),
       requestsPerSecond: median(reports.map((report) => report.requests.requestsPerSecond)),
       requestsPerSecondRange: range(reports.map((report) => report.requests.requestsPerSecond)),
@@ -639,6 +641,7 @@ function renderMarkdown(report) {
     `| Respuestas HTTP fuera de 2xx | ${report.comparison.non2xxResponses.traditional} | ${report.comparison.non2xxResponses.edge} | — |\n` +
     `| Solicitudes agotadas por timeout | ${report.comparison.timedOutRequests.traditional} | ${report.comparison.timedOutRequests.edge} | — |\n` +
     `| Rechazos HTTP 429 (${report.scenario.allowFull ? 'permitidos' : 'no permitidos'}) | ${report.comparison.queueLimitRejections.traditional} | ${report.comparison.queueLimitRejections.edge} | — |\n` +
+    `| Límite de actividades memory | ${report.comparison.memoryEventLimitResponses.traditional} | ${report.comparison.memoryEventLimitResponses.edge} | — |\n` +
     `| Rechazos HTTP 409 (${report.scenario.allowClosed ? 'permitidos' : 'no permitidos'}) | ${report.comparison.closedQueueRejections.traditional} | ${report.comparison.closedQueueRejections.edge} | — |\n` +
     `| Visitantes admitidos observados (total) | ${report.traditional.checks.visitorsObservedAsAdmitted} | ${report.edge.checks.visitorsObservedAsAdmitted} | — |\n` +
     `${report.scenario.enterAdmitted ? `| Permisos consumidos correctamente | ${report.comparison.admittedTicketEntriesPassed.traditional}/${report.comparison.admittedTicketEntriesAttempted.traditional} | ${report.comparison.admittedTicketEntriesPassed.edge}/${report.comparison.admittedTicketEntriesAttempted.edge} | — |\n` : ''}` +

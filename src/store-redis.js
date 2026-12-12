@@ -419,20 +419,21 @@ export class RedisStore {
 
   async getState(now) {
     await this.expirePermits(now);
-    const [config, waitingCount, admitted, entered, expired, rejectedFull, rejectedClosed, total, requests, errors, latencyTotalMs, queuedIds] = await Promise.all([
-      this.client.hGetAll(this.keys.config),
-      this.client.zCard(this.keys.waiting),
-      this.client.zCard(this.keys.permits),
-      this.client.hGet(this.keys.metrics, 'entered'),
-      this.client.hGet(this.keys.metrics, 'expired'),
-      this.client.hGet(this.keys.metrics, 'rejectedFull'),
-      this.client.hGet(this.keys.metrics, 'rejectedClosed'),
-      this.client.hGet(this.keys.metrics, 'total'),
-      this.client.hGet(this.keys.metrics, 'requests'),
-      this.client.hGet(this.keys.metrics, 'errors'),
-      this.client.hGet(this.keys.metrics, 'latencyTotalMs'),
-      this.client.zRange(this.keys.waiting, 0, 19),
-    ]);
+    const [config, waitingCount, admitted, entered, expired, rejectedFull, rejectedClosed, total, requests, errors, latencyTotalMs, cancelled, queuedIds] = await this.client.multi()
+      .hGetAll(this.keys.config)
+      .zCard(this.keys.waiting)
+      .zCard(this.keys.permits)
+      .hGet(this.keys.metrics, 'entered')
+      .hGet(this.keys.metrics, 'expired')
+      .hGet(this.keys.metrics, 'rejectedFull')
+      .hGet(this.keys.metrics, 'rejectedClosed')
+      .hGet(this.keys.metrics, 'total')
+      .hGet(this.keys.metrics, 'requests')
+      .hGet(this.keys.metrics, 'errors')
+      .hGet(this.keys.metrics, 'latencyTotalMs')
+      .hGet(this.keys.metrics, 'cancelled')
+      .zRange(this.keys.waiting, 0, 19)
+      .exec();
     const raws = queuedIds.length ? await this.client.hmGet(this.keys.tickets, queuedIds) : [];
     const queue = raws.flatMap((raw, index) => raw ? [{ position: index + 1, joinedAt: JSON.parse(raw).createdAt }] : []);
     const oldestWaitingSince = queue[0]?.joinedAt;
@@ -449,7 +450,7 @@ export class RedisStore {
         admitted,
         entered: Number(entered ?? 0),
         expired: Number(expired ?? 0),
-        cancelled: Number(await this.client.hGet(this.keys.metrics, 'cancelled') ?? 0),
+        cancelled: Number(cancelled ?? 0),
         total: Number(total ?? 0),
         occupied: admitted + Number(entered ?? 0),
         requests: Number(requests ?? 0),

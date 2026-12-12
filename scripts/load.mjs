@@ -64,6 +64,7 @@ async function request(path, { method = 'GET', body, visitor, phase } = {}) {
     interruptionController.signal.removeEventListener('abort', abortOnInterrupt);
   }
   const responseError = typeof payload?.error === 'string' ? payload.error.trim().slice(0, 300) : null;
+  const responseCode = typeof payload?.code === 'string' ? payload.code : null;
   const sample = {
     operation: `${method} ${path.split('?')[0].replace(/\/api\/tickets\/[^/]+(\/enter)?$/, (_, suffix = '') => `/api/tickets/:id${suffix}`)}`,
     ...(visitor ? { visitor: visitor.label } : {}),
@@ -74,6 +75,7 @@ async function request(path, { method = 'GET', body, visitor, phase } = {}) {
     timedOut,
     ...(transportError ? { error: transportError } : {}),
     ...(responseError ? { responseError } : {}),
+    ...(responseCode ? { responseCode } : {}),
   };
   samples.push(sample);
   return { payload, sample };
@@ -181,13 +183,14 @@ const non2xxSamples = samples.filter((sample) =>
   sample.status !== null && (sample.status < 200 || sample.status >= 300),
 );
 const queueLimitRejections = samples.filter((sample) =>
-  sample.operation === 'POST /api/join' && sample.status === 429,
+  sample.operation === 'POST /api/join' && sample.status === 429 && sample.responseCode !== 'MEMORY_EVENT_LIMIT',
 );
+const memoryEventLimitResponses = samples.filter((sample) => sample.responseCode === 'MEMORY_EVENT_LIMIT');
 const queueClosedRejections = samples.filter((sample) =>
   sample.operation === 'POST /api/join' && sample.status === 409,
 );
 const failedSamples = samples.filter((sample) => !sample.ok &&
-  !(options.allowFull && sample.operation === 'POST /api/join' && sample.status === 429) &&
+  !(options.allowFull && sample.operation === 'POST /api/join' && sample.status === 429 && sample.responseCode !== 'MEMORY_EVENT_LIMIT') &&
   !(options.allowClosed && sample.operation === 'POST /api/join' && sample.status === 409),
 );
 const durations = samples.map((sample) => sample.durationMs);
@@ -257,6 +260,7 @@ const report = {
     non2xx: non2xxSamples.length,
     timedOut: samples.filter((sample) => sample.timedOut).length,
     rejectedAtQueueLimit: queueLimitRejections.length,
+    memoryEventLimitResponses: memoryEventLimitResponses.length,
     rejectedAtQueueClosed: queueClosedRejections.length,
     requestsPerSecond: round(samples.length / elapsedSeconds, 2),
     latencyMs: {
@@ -532,6 +536,7 @@ function renderMarkdown(report) {
     `## Solicitudes\n\n` +
     `| Total | Correctas | Fallidas | Fuera de 2xx | Timeouts | Solicitudes/s |\n|---:|---:|---:|---:|---:|---:|\n` +
     `| ${report.requests.total} | ${report.requests.successful} | ${report.requests.failed} | ${report.requests.non2xx} | ${report.requests.timedOut} | ${report.requests.requestsPerSecond} |\n\n` +
+    `Respuestas por límite de actividades en modo memory: ${report.requests.memoryEventLimitResponses}.\n\n` +
     `Latencia (ms): media ${report.requests.latencyMs.average}, p50 ${report.requests.latencyMs.p50}, ` +
     `p95 ${report.requests.latencyMs.p95}, máxima ${report.requests.latencyMs.max}.\n\n` +
     `Admisión observada: ${report.checks.visitorsObservedAsAdmitted} turnos; espera media ${report.admissionWaitMs.average ?? '—'} ms, ` +

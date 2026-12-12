@@ -6,6 +6,7 @@ const INTEGER_LIMITS = {
   waitingTimeoutSeconds: { minimum: 60, maximum: 86_400 },
 };
 const BOOLEAN_SETTINGS = ['paused', 'accepting'];
+const ALLOWED_SETTINGS = new Set([...Object.keys(INTEGER_LIMITS), ...BOOLEAN_SETTINGS]);
 
 export class CapacityConflictError extends Error {
   constructor(capacity, occupied) {
@@ -23,6 +24,8 @@ export class WaitingLimitConflictError extends Error {
 
 export function validateSettingsUpdate(body) {
   const values = {};
+  const unknownKey = Object.keys(body).find((key) => !ALLOWED_SETTINGS.has(key));
+  if (unknownKey !== undefined) return { error: `No se puede actualizar el campo ${unknownKey}.` };
   for (const [key, { minimum, maximum }] of Object.entries(INTEGER_LIMITS)) {
     if (body[key] === undefined) continue;
     const value = body[key];

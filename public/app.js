@@ -48,7 +48,15 @@ function removeStoredValue(kind, key) {
 }
 
 const eventId = new URLSearchParams(window.location.search).get('event') ?? '';
+const activityTitleSuffix = eventId
+  ? ` · ${/^[a-zA-Z0-9._-]{1,64}$/.test(eventId) ? eventId : 'actividad no válida'}`
+  : '';
 const storageScope = eventId ? `:${encodeURIComponent(eventId)}` : '';
+const UUID_PATTERN = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+function setDocumentTitle(title) {
+  document.title = `${title}${activityTitleSuffix}`;
+}
+
 const CLIENT_KEY = 'sala-espera-client-id';
 const TICKET_KEY = `sala-espera-ticket-id${storageScope}`;
 const HISTORY_KEY = `sala-espera-queue-history${storageScope}`;
@@ -75,7 +83,15 @@ const enterButton = $('#enter-button');
 const leaveButton = $('#leave-button');
 const ticketState = $('#ticket-state');
 const appNotice = $('#app-notice');
+const activityIdInput = $('#activity-id');
+const activityHint = $('#activity-hint');
+const defaultActivityHint = activityHint.textContent;
 const adminTokenInput = $('[name="adminToken"]');
+if (ticketId && !UUID_PATTERN.test(ticketId)) {
+  removeStoredValue('local', TICKET_KEY);
+  ticketId = null;
+  showNotice('El turno guardado no es válido. Puedes solicitar uno nuevo.', 'ticket-missing');
+}
 adminTokenInput.value = readStoredValue('session', 'sala-espera-admin-token') ?? '';
 function renderStorageNotice() {
   const notices = [];
@@ -92,7 +108,13 @@ function renderStorageNotice() {
 storageNoticeReady = true;
 renderStorageNotice();
 $('#event-indicator').textContent = `ACTIVIDAD: ${eventId || 'PREDETERMINADA'}`;
-$('#activity-id').value = eventId;
+setDocumentTitle('Sala de espera virtual');
+activityIdInput.value = eventId;
+
+activityIdInput.addEventListener('input', () => {
+  activityIdInput.removeAttribute('aria-invalid');
+  activityHint.textContent = defaultActivityHint;
+});
 
 $('#activity-form').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -134,6 +156,7 @@ function markConnectionOffline() {
   const message = connectionNoticeMessage();
   setTextIfChanged('#admission-status', 'SIN CONEXIÓN');
   $('.live').dataset.offline = 'true';
+  delete $('.live').dataset.connecting;
   showNotice(message, 'connection');
   if (currentTicket) renderWaitEstimate(currentTicket);
   return message;
@@ -161,7 +184,8 @@ function updateJoinControl() {
   const hasActiveTicket = currentTicket && !['expired', 'cancelled'].includes(currentTicket.status);
   const queueClosed = currentState?.config.accepting === false;
   const queueFull = Boolean(currentState && currentState.metrics.waiting >= currentState.config.maxWaitingTickets);
-  joinButton.disabled = joinInFlight || (!hasActiveTicket && (queueClosed || queueFull));
+  const activityLimitReached = appNotice.dataset.kind === 'activity-limit';
+  joinButton.disabled = joinInFlight || (!hasActiveTicket && (queueClosed || queueFull || activityLimitReached));
   if (hasActiveTicket) {
     hideNotice('queue-closed');
     hideNotice('queue-full');
@@ -179,7 +203,7 @@ function updateJoinControl() {
 
 function getOrCreateClientId() {
   let id = readStoredValue('local', CLIENT_KEY);
-  if (!id) {
+  if (!id || !UUID_PATTERN.test(id)) {
     id = createClientId();
     writeStoredValue('local', CLIENT_KEY, id);
   }
@@ -209,6 +233,7 @@ function recordQueueHistory(state) {
     occupied: state.metrics.occupied,
     capacity: state.config.capacity,
     admitted: state.metrics.admitted,
+    entered: state.metrics.entered,
     expired: state.metrics.expired,
     cancelled: state.metrics.cancelled,
     rejectedFull: state.metrics.rejectedFull,
@@ -237,6 +262,7 @@ function loadQueueHistory() {
         return {
           ...point,
           admitted: optionalCount(point.admitted),
+          entered: optionalCount(point.entered),
           expired: optionalCount(point.expired),
           cancelled: optionalCount(point.cancelled),
           rejectedFull: optionalCount(point.rejectedFull),
@@ -263,11 +289,13 @@ function renderQueueHistory(capacity = queueHistory.at(-1)?.capacity ?? 0) {
     $('#history-end-time').textContent = 'Sin datos';
     $('#history-end-time').removeAttribute('datetime');
     $('#history-time-range').setAttribute('aria-label', 'Aún no hay lecturas para mostrar.');
-    $('#waiting-history-line').setAttribute('points', '');
-    $('#occupied-history-line').setAttribute('points', '');
-    $('#capacity-history-line').setAttribute('points', '');
+    $('#waiting-history-line').setAttribute('d', '');
+    $('#occupied-history-line').setAttribute('d', '');
+    $('#entered-history-line').setAttribute('d', '');
+    $('#capacity-history-line').setAttribute('d', '');
     $('#waiting-history-point').setAttribute('visibility', 'hidden');
     $('#occupied-history-point').setAttribute('visibility', 'hidden');
+    $('#entered-history-point').setAttribute('visibility', 'hidden');
     $('#history-description').textContent = 'Aún no hay lecturas de la cola.';
     $('#history-summary').textContent = 'El gráfico mostrará hasta 60 lecturas durante esta sesión de pestaña.';
     return;
@@ -277,14 +305,35 @@ function renderQueueHistory(capacity = queueHistory.at(-1)?.capacity ?? 0) {
 
   const maximum = Math.max(1, ...queueHistory.flatMap((point) => [point.waiting, point.occupied, point.capacity]));
   $('#history-max-label').textContent = String(maximum);
-  const x = (index) => 6 + (queueHistory.length === 1 ? 348 : (index / (queueHistory.length - 1)) * 348);
+  const sampleTimes = queueHistory.map((point) => Date.parse(point.timestamp));
+  const orderedTimes = sampleTimes.every((timestamp, index) => index === 0 || timestamp >= sampleTimes[index - 1]);
+  const firstSampleAt = sampleTimes[0];
+  const lastSampleAt = sampleTimes.at(-1);
+  const timeSpan = lastSampleAt - firstSampleAt;
+  const x = (index) => {
+    if (queueHistory.length === 1) return 354;
+    if (!orderedTimes || timeSpan <= 0) return 6 + (index / (queueHistory.length - 1)) * 348;
+    return 6 + ((sampleTimes[index] - firstSampleAt) / timeSpan) * 348;
+  };
   const y = (value) => 108 - (Math.max(0, value) / maximum) * 96;
-  const waitingPoints = queueHistory.map((point, index) => `${x(index)},${y(point.waiting)}`).join(' ');
-  const occupiedPoints = queueHistory.map((point, index) => `${x(index)},${y(point.occupied)}`).join(' ');
-  const capacityPoints = queueHistory.map((point, index) => `${x(index)},${y(point.capacity)}`).join(' ');
-  $('#waiting-history-line').setAttribute('points', waitingPoints);
-  $('#occupied-history-line').setAttribute('points', occupiedPoints);
-  $('#capacity-history-line').setAttribute('points', capacityPoints);
+  const historyPath = (field) => {
+    let drawing = false;
+    return queueHistory.map((point, index) => {
+      const value = point[field];
+      if (!Number.isInteger(value) || value < 0) {
+        drawing = false;
+        return '';
+      }
+      const timeGap = orderedTimes && index > 0 && sampleTimes[index] - sampleTimes[index - 1] > NORMAL_POLL_INTERVAL_MS * 2;
+      const move = !drawing || timeGap;
+      drawing = true;
+      return `${move ? 'M' : 'L'}${x(index)},${y(value)}`;
+    }).filter(Boolean).join(' ');
+  };
+  $('#waiting-history-line').setAttribute('d', historyPath('waiting'));
+  $('#occupied-history-line').setAttribute('d', historyPath('occupied'));
+  $('#entered-history-line').setAttribute('d', historyPath('entered'));
+  $('#capacity-history-line').setAttribute('d', historyPath('capacity'));
 
   const latest = queueHistory.at(-1);
   const formatSampleTime = (timestamp) => new Date(timestamp).toLocaleString('es-ES', {
@@ -300,8 +349,13 @@ function renderQueueHistory(capacity = queueHistory.at(-1)?.capacity ?? 0) {
   for (const [selector, value] of [
     ['#waiting-history-point', latest.waiting],
     ['#occupied-history-point', latest.occupied],
+    ['#entered-history-point', latest.entered],
   ]) {
     const point = $(selector);
+    if (!Number.isInteger(value) || value < 0) {
+      point.setAttribute('visibility', 'hidden');
+      continue;
+    }
     point.setAttribute('cx', String(x(queueHistory.length - 1)));
     point.setAttribute('cy', String(y(value)));
     point.setAttribute('visibility', 'visible');
@@ -311,18 +365,27 @@ function renderQueueHistory(capacity = queueHistory.at(-1)?.capacity ?? 0) {
   $('#history-count').textContent = countLabel;
   const waitingLabel = latest.waiting === 1 ? '1 persona esperando' : `${latest.waiting} personas esperando`;
   const occupiedLabel = latest.occupied === 1 ? '1 plaza ocupada' : `${latest.occupied} plazas ocupadas`;
+  const enteredNow = Number.isInteger(latest.entered)
+    ? latest.entered === 1 ? '1 entrada consumida' : `${latest.entered} entradas consumidas`
+    : 'entradas consumidas sin datos';
   const peakWaiting = Math.max(...queueHistory.map((point) => point.waiting));
   const peakOccupied = Math.max(...queueHistory.map((point) => point.occupied));
+  const enteredSamples = queueHistory.map((point) => point.entered).filter(Number.isInteger);
+  const peakEntered = enteredSamples.length ? Math.max(...enteredSamples) : null;
   const peakWaitingLabel = peakWaiting === 1 ? '1 persona esperando' : `${peakWaiting} personas esperando`;
   const peakOccupiedLabel = peakOccupied === 1 ? '1 plaza ocupada' : `${peakOccupied} plazas ocupadas`;
+  const peakEnteredLabel = peakEntered === null
+    ? 'sin datos de entradas consumidas'
+    : peakEntered === 1 ? '1 entrada consumida' : `${peakEntered} entradas consumidas`;
   const waitAgeSamples = queueHistory.map((point) => point.oldestWaitingSeconds).filter(Number.isInteger);
   const oldestWaitPeak = waitAgeSamples.length ? formatWaitAge(Math.max(...waitAgeSamples)) : 'sin datos';
-  const summary = `Historial de ${countLabel}. Ahora hay ${waitingLabel} y ${occupiedLabel}, con un aforo de ${capacity}. ` +
-    `En esta sesión hubo un máximo de ${peakWaitingLabel} y ${peakOccupiedLabel}; ` +
+  const summary = `Historial de ${countLabel}. Ahora hay ${waitingLabel}, ${occupiedLabel} y ${enteredNow}, con un aforo de ${capacity}. ` +
+    `En esta sesión hubo un máximo de ${peakWaitingLabel}, ${peakOccupiedLabel} y ${peakEnteredLabel}; ` +
     `la espera más antigua llegó a ${oldestWaitPeak}.`;
   $('#history-description').textContent = `${summary} La línea verde representa las personas esperando; ` +
-    `la amarilla, las plazas ocupadas; y la línea azul discontinua, el aforo.`;
-  $('#history-summary').textContent = summary;
+    `la amarilla, las plazas ocupadas; la morada, las entradas consumidas; y la línea azul discontinua, el aforo. ` +
+    'La distancia horizontal representa el tiempo transcurrido entre lecturas.';
+  $('#history-summary').textContent = `${summary} La distancia horizontal representa el tiempo transcurrido entre lecturas.`;
 }
 
 function clearQueueHistory() {
@@ -344,14 +407,15 @@ function csvCell(value) {
 $('#download-history').addEventListener('click', () => {
   if (queueHistory.length === 0) return;
   const rows = [
-    ['fecha_utc', 'actividad', 'esperando', 'plazas_ocupadas', 'aforo', 'admitidos_con_permiso', 'caducados', 'cancelados', 'rechazos_cola_llena', 'rechazos_cola_cerrada', 'errores', 'espera_mas_antigua_segundos'],
-    ...queueHistory.map(({ timestamp, waiting, occupied, capacity, admitted, expired, cancelled, rejectedFull, rejectedClosed, errors, oldestWaitingSeconds }) => [
+    ['fecha_utc', 'actividad', 'esperando', 'plazas_ocupadas', 'aforo', 'admitidos_con_permiso', 'entradas_consumidas', 'caducados', 'cancelados', 'rechazos_cola_llena', 'rechazos_cola_cerrada', 'errores', 'espera_mas_antigua_segundos'],
+    ...queueHistory.map(({ timestamp, waiting, occupied, capacity, admitted, entered, expired, cancelled, rejectedFull, rejectedClosed, errors, oldestWaitingSeconds }) => [
       timestamp,
       eventId || 'predeterminada',
       waiting,
       occupied,
       capacity,
       admitted ?? '',
+      entered ?? '',
       expired ?? '',
       cancelled ?? '',
       rejectedFull ?? '',
@@ -377,9 +441,13 @@ async function request(path, options = {}) {
     const url = new URL(path, window.location.origin);
     if (eventId) url.searchParams.set('event', eventId);
     const { headers: extraHeaders, ...fetchOptions } = options;
+    const headers = new Headers(extraHeaders);
+    if (fetchOptions.body !== undefined && !headers.has('content-type')) {
+      headers.set('content-type', 'application/json');
+    }
     const response = await fetch(`${url.pathname}${url.search}`, {
       ...fetchOptions,
-      headers: { 'content-type': 'application/json', ...extraHeaders },
+      headers,
       signal: controller.signal,
     });
     const responseText = await response.text();
@@ -395,6 +463,7 @@ async function request(path, options = {}) {
         : `El servicio respondió con el código HTTP ${response.status}.`;
       const error = new Error(message);
       error.status = response.status;
+      if (typeof body?.code === 'string') error.code = body.code;
       throw error;
     }
     if (body === null || typeof body !== 'object' || Array.isArray(body)) {
@@ -420,7 +489,7 @@ function clearCurrentTicket({ announce = true } = {}) {
   ticketId = null;
   currentTicket = null;
   lastAnnouncedQueuePosition = null;
-  document.title = 'Sala de espera virtual';
+  setDocumentTitle('Sala de espera virtual');
   ticketState.hidden = true;
   $('#empty-state').hidden = false;
   $('#status-pill').textContent = 'SIN TURNO';
@@ -434,16 +503,69 @@ function clearCurrentTicket({ announce = true } = {}) {
   if (shouldRestoreFocus) joinButton.focus();
 }
 
-function setTicket(ticket, { clearConnectionNotice = true, fromRefresh = false } = {}) {
+function validateTicket(ticket, expectedId = null) {
+  const timestampOrNull = (value) => value === null || Number.isSafeInteger(value) && value >= 0;
+  const timestampPresent = (value) => Number.isSafeInteger(value) && value >= 0;
+  const valid = ticket && typeof ticket === 'object' && !Array.isArray(ticket) &&
+    typeof ticket.id === 'string' && UUID_PATTERN.test(ticket.id) &&
+    (expectedId === null || ticket.id === expectedId) &&
+    ['waiting', 'admitted', 'entered', 'expired', 'cancelled'].includes(ticket.status) &&
+    (ticket.position === null || Number.isSafeInteger(ticket.position) && ticket.position > 0) &&
+    (ticket.status === 'waiting' || ticket.position === null) &&
+    Number.isSafeInteger(ticket.joinedAt) && ticket.joinedAt >= 0 &&
+    timestampOrNull(ticket.admittedAt) && timestampOrNull(ticket.enteredAt) && timestampOrNull(ticket.permitExpiresAt) &&
+    (ticket.status !== 'waiting' || ticket.admittedAt === null && ticket.enteredAt === null && ticket.permitExpiresAt === null) &&
+    (ticket.status !== 'admitted' || timestampPresent(ticket.admittedAt) && timestampPresent(ticket.permitExpiresAt) && ticket.enteredAt === null) &&
+    (ticket.status !== 'entered' || timestampPresent(ticket.admittedAt) && timestampPresent(ticket.enteredAt));
+  if (valid) return;
+  const error = new Error('El servicio devolvió datos de turno incompletos o no válidos.');
+  error.status = 502;
+  throw error;
+}
+
+function validateState(state) {
+  const nonNegativeInteger = (value) => Number.isSafeInteger(value) && value >= 0;
+  const positiveInteger = (value) => Number.isSafeInteger(value) && value > 0;
+  const configFields = ['capacity', 'maxWaitingTickets', 'waitingTimeoutSeconds', 'admissionsPerSecond', 'permitTtlSeconds'];
+  const metricFields = ['waiting', 'oldestWaitingSeconds', 'rejectedFull', 'rejectedClosed', 'admitted', 'entered',
+    'expired', 'cancelled', 'total', 'occupied', 'requests', 'errors', 'averageLatencyMs'];
+  const valid = state && typeof state === 'object' && !Array.isArray(state) &&
+    ['memory', 'redis', 'cloudflare-durable-objects'].includes(state.storage) &&
+    state.config && typeof state.config === 'object' &&
+    configFields.every((field) => positiveInteger(state.config[field])) &&
+    typeof state.config.paused === 'boolean' && typeof state.config.accepting === 'boolean' &&
+    state.metrics && typeof state.metrics === 'object' && metricFields.every((field) => nonNegativeInteger(state.metrics[field])) &&
+    Array.isArray(state.queue) && state.queue.length <= 20 &&
+    state.queue.every((ticket, index) => ticket && ticket.position === index + 1 && nonNegativeInteger(ticket.joinedAt));
+  if (valid) return;
+  const error = new Error('El servicio devolvió datos de sala incompletos o no válidos.');
+  error.invalidResponse = true;
+  throw error;
+}
+
+async function joinQueue() {
+  const join = () => request('/api/join', { method: 'POST', body: JSON.stringify({ clientId }) });
+  try {
+    setTicket(await join());
+  } catch (error) {
+    // clientId hace idempotente el alta, así que repetirla no duplica el turno.
+    if (Number.isInteger(error.status) && error.status < 500) throw error;
+    setTicket(await join());
+  }
+}
+
+function setTicket(ticket, { clearConnectionNotice = true, fromRefresh = false, expectedId = null } = {}) {
+  validateTicket(ticket, expectedId);
   const focusedTicketAction = [enterButton, leaveButton].includes(document.activeElement) ? document.activeElement : null;
   const focusedJoinAction = document.activeElement === joinButton;
   const previousStatus = currentTicket?.status ?? null;
   if (!fromRefresh) ticketMutationVersion += 1;
   if (clearConnectionNotice) hideNotice('connection');
   hideNotice('ticket-missing');
+  hideNotice('ticket-response');
   currentTicket = ticket;
   ticketId = ticket.id;
-  document.title = {
+  setDocumentTitle({
     waiting: Number.isInteger(ticket.position) && ticket.position > 0
       ? `Turno #${ticket.position} | Sala de espera virtual`
       : 'Turno en espera | Sala de espera virtual',
@@ -451,7 +573,7 @@ function setTicket(ticket, { clearConnectionNotice = true, fromRefresh = false }
     entered: 'Turno utilizado | Sala de espera virtual',
     expired: 'Turno caducado | Sala de espera virtual',
     cancelled: 'Turno cancelado | Sala de espera virtual',
-  }[ticket.status] ?? 'Sala de espera virtual';
+  }[ticket.status] ?? 'Sala de espera virtual');
   renderWaitingTimeoutNote();
   writeStoredValue('local', TICKET_KEY, ticket.id);
   $('#empty-state').hidden = true;
@@ -543,8 +665,10 @@ async function refreshTicket({ clearConnectionNotice = true } = {}) {
   const mutationVersion = ticketMutationVersion;
   const refreshSequence = ++ticketRefreshSequence;
   try {
-    const ticket = await request(`/api/tickets/${ticketId}`);
+    const requestedTicketId = ticketId;
+    const ticket = await request(`/api/tickets/${encodeURIComponent(requestedTicketId)}`);
     if (mutationVersion !== ticketMutationVersion || refreshSequence !== ticketRefreshSequence) return null;
+    validateTicket(ticket, requestedTicketId);
     setTicket(ticket, { clearConnectionNotice, fromRefresh: true });
     return true;
   } catch (error) {
@@ -560,6 +684,11 @@ async function refreshTicket({ clearConnectionNotice = true } = {}) {
       showNotice(error.message, 'activity');
       return false;
     }
+    if (error.status === 502) {
+      setTextIfChanged('#status-message', error.message);
+      showNotice(error.message, 'ticket-response');
+      return false;
+    }
     const message = markConnectionOffline();
     setTextIfChanged('#status-message', message);
     return false;
@@ -571,7 +700,14 @@ async function refreshState({ clearConnectionNotice = true, knownState = null } 
   try {
     const state = knownState ?? await request('/api/state');
     if (refreshSequence !== stateRefreshSequence) return null;
+    validateState(state);
+    delete $('.live').dataset.connecting;
     currentState = state;
+    const updatedAt = new Date();
+    $('#last-updated').dateTime = updatedAt.toISOString();
+    $('#last-updated').textContent = updatedAt.toLocaleTimeString('es-ES', {
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    });
     renderQueueProgress(currentTicket);
     recordQueueHistory(state);
     if (clearConnectionNotice) {
@@ -579,6 +715,10 @@ async function refreshState({ clearConnectionNotice = true, knownState = null } 
       delete $('.live').dataset.offline;
     }
     hideNotice('activity');
+    hideNotice('activity-limit');
+    activityIdInput.removeAttribute('aria-invalid');
+    activityHint.textContent = defaultActivityHint;
+    hideNotice('state-response');
     delete $('.live').dataset.rejected;
     $('#waiting-count').textContent = state.metrics.waiting;
     $('#oldest-wait-count').textContent = state.metrics.waiting === 0 || !Number.isInteger(state.metrics.oldestWaitingSeconds)
@@ -587,6 +727,7 @@ async function refreshState({ clearConnectionNotice = true, knownState = null } 
     $('#full-rejections-count').textContent = state.metrics.rejectedFull;
     $('#closed-rejections-count').textContent = state.metrics.rejectedClosed;
     $('#admitted-count').textContent = state.metrics.admitted;
+    $('#entered-count').textContent = state.metrics.entered;
     $('#expired-count').textContent = state.metrics.expired;
     $('#cancelled-count').textContent = state.metrics.cancelled;
     $('#places-count').textContent = `${state.metrics.occupied}/${state.config.capacity}`;
@@ -626,10 +767,25 @@ async function refreshState({ clearConnectionNotice = true, knownState = null } 
   } catch (error) {
     if (refreshSequence !== stateRefreshSequence) return null;
     $('#waiting-count').textContent = '…';
-    if (error.status === 400 || error.status === 403) {
+    if (error.invalidResponse) {
+      setTextIfChanged('#admission-status', 'RESPUESTA NO VÁLIDA');
+      $('.live').dataset.rejected = 'true';
+      delete $('.live').dataset.offline;
+      delete $('.live').dataset.connecting;
+      showNotice(error.message, 'state-response');
+    } else if (error.code === 'MEMORY_EVENT_LIMIT') {
+      setTextIfChanged('#admission-status', 'LÍMITE DE ACTIVIDADES');
+      $('.live').dataset.rejected = 'true';
+      delete $('.live').dataset.offline;
+      delete $('.live').dataset.connecting;
+      showNotice(error.message, 'activity-limit');
+    } else if (error.status === 400 || error.status === 403) {
       setTextIfChanged('#admission-status', error.status === 403 ? 'ACTIVIDAD NO PERMITIDA' : 'ID DE ACTIVIDAD NO VÁLIDO');
       $('.live').dataset.rejected = 'true';
       delete $('.live').dataset.offline;
+      delete $('.live').dataset.connecting;
+      activityIdInput.setAttribute('aria-invalid', 'true');
+      activityHint.textContent = error.message;
       showNotice(error.message, 'activity');
     } else {
       markConnectionOffline();
@@ -675,27 +831,7 @@ function jitterPollDelay() {
   return Math.round(pollDelayMs * (0.9 + Math.random() * 0.2));
 }
 
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    clearTimeout(pollTimer);
-    pollTimer = null;
-    return;
-  }
-  pollDelayMs = NORMAL_POLL_INTERVAL_MS;
-  if (pollInFlight) {
-    pollRequested = true;
-    return;
-  }
-  clearTimeout(pollTimer);
-  pollTimer = null;
-  poll();
-});
-
-window.addEventListener('offline', () => {
-  markConnectionOffline();
-});
-
-window.addEventListener('online', () => {
+function requestImmediatePoll() {
   pollDelayMs = NORMAL_POLL_INTERVAL_MS;
   if (document.hidden) return;
   if (pollInFlight) {
@@ -705,6 +841,24 @@ window.addEventListener('online', () => {
   clearTimeout(pollTimer);
   pollTimer = null;
   poll();
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    hideAdminToken();
+    clearTimeout(pollTimer);
+    pollTimer = null;
+    return;
+  }
+  requestImmediatePoll();
+});
+
+window.addEventListener('offline', () => {
+  markConnectionOffline();
+});
+
+window.addEventListener('online', () => {
+  requestImmediatePoll();
 });
 
 function renderWaitEstimate(ticket) {
@@ -817,11 +971,14 @@ joinButton.addEventListener('click', async () => {
   joinInFlight = true;
   joinButton.disabled = true;
   try {
-    setTicket(await request('/api/join', { method: 'POST', body: JSON.stringify({ clientId }) }));
+    await joinQueue();
     if (shouldRestoreFocus) $('#status-message').focus();
     hideNotice();
+    requestImmediatePoll();
   } catch (error) {
-    if (error.status === 409 || error.status === 429) {
+    if (error.code === 'MEMORY_EVENT_LIMIT') {
+      showNotice(error.message, 'activity-limit');
+    } else if (error.status === 409 || error.status === 429) {
       showNotice(error.message, error.status === 429 ? 'queue-full' : 'queue-closed');
       await refreshState();
     } else {
@@ -835,14 +992,17 @@ joinButton.addEventListener('click', async () => {
 
 enterButton.addEventListener('click', async () => {
   const shouldRestoreFocus = document.activeElement === enterButton;
+  const expectedTicketId = ticketId;
   enterButton.disabled = true;
   try {
-    setTicket(await request(`/api/tickets/${ticketId}/enter`, { method: 'POST', body: '{}' }));
+    const ticket = await request(`/api/tickets/${encodeURIComponent(expectedTicketId)}/enter`, { method: 'POST', body: '{}' });
+    setTicket(ticket, { expectedId: expectedTicketId });
     if (shouldRestoreFocus) $('#status-message').focus();
+    requestImmediatePoll();
   } catch (error) {
     setTextIfChanged('#status-message', error.message);
     announceTicket(error.message);
-    await refreshTicket();
+    if (await refreshTicket() === true) requestImmediatePoll();
   } finally {
     enterButton.disabled = false;
   }
@@ -850,15 +1010,17 @@ enterButton.addEventListener('click', async () => {
 
 leaveButton.addEventListener('click', async () => {
   const shouldRestoreFocus = document.activeElement === leaveButton;
+  const expectedTicketId = ticketId;
   leaveButton.disabled = true;
   try {
-    setTicket(await request(`/api/tickets/${ticketId}`, { method: 'DELETE' }));
+    const ticket = await request(`/api/tickets/${encodeURIComponent(expectedTicketId)}`, { method: 'DELETE' });
+    setTicket(ticket, { expectedId: expectedTicketId });
     if (shouldRestoreFocus) joinButton.focus();
-    await refreshState();
+    requestImmediatePoll();
   } catch (error) {
     setTextIfChanged('#status-message', error.message);
     announceTicket(error.message);
-    await refreshTicket();
+    if (await refreshTicket() === true) requestImmediatePoll();
   } finally {
     leaveButton.disabled = false;
   }
@@ -884,9 +1046,27 @@ function showSettingsFeedback(message, kind) {
   settingsFeedback.hidden = false;
 }
 
+function rejectAdminToken() {
+  removeStoredValue('session', 'sala-espera-admin-token');
+  adminTokenInput.value = '';
+  adminTokenInput.setAttribute('aria-invalid', 'true');
+  adminTokenInput.setAttribute('aria-describedby', 'settings-feedback');
+}
+
+function clearAdminTokenError() {
+  adminTokenInput.removeAttribute('aria-invalid');
+  adminTokenInput.removeAttribute('aria-describedby');
+}
+
+function focusAdminToken() {
+  settingsDisclosure.open = true;
+  adminTokenInput.focus();
+}
+
 clearAdminTokenButton.addEventListener('click', () => {
   if (settingsSubmitButton.disabled || resetActivityButton.disabled) return;
   adminTokenInput.value = '';
+  clearAdminTokenError();
   removeStoredValue('session', 'sala-espera-admin-token');
   showSettingsFeedback('Se olvidó el token guardado en esta pestaña.', 'success');
 });
@@ -897,16 +1077,23 @@ toggleAdminTokenButton.addEventListener('click', () => {
   toggleAdminTokenButton.textContent = showToken ? 'Ocultar token' : 'Mostrar token';
 });
 
-settingsDisclosure.addEventListener('toggle', () => {
-  if (settingsDisclosure.open || adminTokenInput.type !== 'text') return;
+function hideAdminToken() {
+  if (adminTokenInput.type !== 'text') return;
   adminTokenInput.type = 'password';
   toggleAdminTokenButton.textContent = 'Mostrar token';
+}
+
+window.addEventListener('pagehide', hideAdminToken);
+
+settingsDisclosure.addEventListener('toggle', () => {
+  if (!settingsDisclosure.open) hideAdminToken();
 });
 
-settingsForm.addEventListener('input', () => {
+settingsForm.addEventListener('input', (event) => {
   settingsFeedback.hidden = true;
   settingsFeedback.textContent = '';
   delete settingsFeedback.dataset.kind;
+  if (event.target === adminTokenInput) clearAdminTokenError();
 });
 
 resetActivityButton.addEventListener('click', async () => {
@@ -920,6 +1107,7 @@ resetActivityButton.addEventListener('click', async () => {
   setSettingsBusy(true);
   resetActivityButton.textContent = 'Reiniciando…';
   showSettingsFeedback('Reiniciando la actividad…', 'success');
+  let focusTokenAfterFailure = false;
   try {
     const resetState = await request('/api/reset', {
       method: 'POST',
@@ -936,9 +1124,13 @@ resetActivityButton.addEventListener('click', async () => {
     );
   } catch (error) {
     showSettingsFeedback(`No se pudo reiniciar: ${error.message}`, 'error');
+    focusTokenAfterFailure = error.status === 401;
+    if (focusTokenAfterFailure) rejectAdminToken();
   } finally {
     setSettingsBusy(false);
     resetActivityButton.textContent = 'Reiniciar esta actividad';
+    hideAdminToken();
+    if (focusTokenAfterFailure) focusAdminToken();
   }
 });
 
@@ -964,6 +1156,7 @@ settingsForm.addEventListener('submit', async (event) => {
   setSettingsBusy(true);
   settingsSubmitButton.textContent = 'Guardando…';
   showSettingsFeedback('Guardando la configuración…', 'success');
+  let focusTokenAfterFailure = false;
   try {
     const updatedState = await request('/api/settings', {
       method: 'PATCH',
@@ -985,9 +1178,13 @@ settingsForm.addEventListener('submit', async (event) => {
         : ' No se pudo volver a cargar la configuración vigente.'
       : '';
     showSettingsFeedback(`No se pudo guardar: ${error.message}${syncNote}`, 'error');
+    focusTokenAfterFailure = error.status === 401;
+    if (focusTokenAfterFailure) rejectAdminToken();
   } finally {
     setSettingsBusy(false);
     settingsSubmitButton.textContent = 'Guardar límites';
+    hideAdminToken();
+    if (focusTokenAfterFailure) focusAdminToken();
   }
 });
 

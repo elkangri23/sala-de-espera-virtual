@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { terminalRetentionMilliseconds } from '../src/retention.js';
 import { formatPrometheusMetrics } from '../src/prometheus.js';
-import { CapacityConflictError, validateSettingsUpdate, WaitingLimitConflictError } from '../src/settings-validation.js';
+import { CapacityConflictError, INTEGER_SETTING_LIMITS, validateSettingsUpdate, WaitingLimitConflictError } from '../src/settings-validation.js';
 import { SECURITY_HEADERS } from '../src/security-headers.js';
 import { allowedMethodsForPath, isValidTicketId } from '../src/http-methods.js';
 import { validateJoinPayload } from '../src/request-validation.js';
@@ -150,11 +150,12 @@ export class QueueDurableObject extends DurableObject {
       for (const [name, fallback] of Object.entries(DEFAULTS)) {
         const value = ['paused', 'accepting'].includes(name)
           ? booleanValue(env[CONFIG_ENV[name]], fallback) ? 1 : 0
-          : ['maxWaitingTickets', 'waitingTimeoutSeconds'].includes(name)
-            ? boundedInt(env[CONFIG_ENV[name]] ?? fallback, fallback,
-              name === 'maxWaitingTickets' ? 1_000_000 : 86_400,
-              name === 'waitingTimeoutSeconds' ? 60 : 1)
-            : positiveInt(env[CONFIG_ENV[name]] ?? fallback, fallback);
+          : boundedInt(
+            env[CONFIG_ENV[name]] ?? fallback,
+            fallback,
+            INTEGER_SETTING_LIMITS[name].maximum,
+            INTEGER_SETTING_LIMITS[name].minimum,
+          );
         sql.exec('INSERT OR IGNORE INTO config (name, value) VALUES (?, ?)', name, value);
       }
       for (const name of ['requests', 'errors', 'latency_total_ms', 'total', 'entered', 'expired', 'cancelled', 'rejected_full', 'rejected_closed', 'admission_window', 'admission_count']) {
@@ -629,11 +630,6 @@ async function readJson(request) {
     throw new ClientInputError('El cuerpo debe ser un objeto JSON.');
   }
   return value;
-}
-
-function positiveInt(value, fallback) {
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 function boundedInt(value, fallback, maximum, minimum = 1) {

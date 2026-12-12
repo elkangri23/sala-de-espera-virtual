@@ -1168,6 +1168,10 @@ settingsForm.addEventListener('submit', async (event) => {
   const changedValues = currentState
     ? Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== currentState.config[key]))
     : values;
+  if (Object.keys(changedValues).length === 0) {
+    showSettingsFeedback('No hay cambios en la configuración.', 'success');
+    return;
+  }
   const adminToken = String(formData.get('adminToken') ?? '').trim();
   if (adminToken) writeStoredValue('session', 'sala-espera-admin-token', adminToken);
   else removeStoredValue('session', 'sala-espera-admin-token');

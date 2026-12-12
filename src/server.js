@@ -7,7 +7,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { MemoryStore } from './store-memory.js';
 import { terminalRetentionMilliseconds } from './retention.js';
 import { formatPrometheusMetrics } from './prometheus.js';
-import { CapacityConflictError, validateSettingsUpdate, WaitingLimitConflictError } from './settings-validation.js';
+import { CapacityConflictError, INTEGER_SETTING_LIMITS, validateSettingsUpdate, WaitingLimitConflictError } from './settings-validation.js';
 import { SECURITY_HEADERS } from './security-headers.js';
 import { allowedMethodsForPath, isValidTicketId } from './http-methods.js';
 import { validateJoinPayload } from './request-validation.js';
@@ -23,15 +23,21 @@ const defaultEventId = process.env.EVENT_ID || 'demo';
 const adminToken = process.env.ADMIN_TOKEN?.trim() || null;
 const requireAdminToken = booleanValue(process.env.REQUIRE_ADMIN_TOKEN, false);
 const terminalRetentionMs = terminalRetentionMilliseconds(process.env.TERMINAL_RETENTION_DAYS);
+const settingInt = (name, value, fallback) => boundedInt(
+  value,
+  fallback,
+  INTEGER_SETTING_LIMITS[name].maximum,
+  INTEGER_SETTING_LIMITS[name].minimum,
+);
 const allowedEventRules = process.env.ALLOWED_EVENT_IDS === undefined
   ? null
   : process.env.ALLOWED_EVENT_IDS.split(',').map((rule) => rule.trim()).filter(Boolean);
 const defaultConfig = {
-  capacity: positiveInt(process.env.CAPACITY, 10),
-  admissionsPerSecond: positiveInt(process.env.ADMISSIONS_PER_SECOND, 2),
-  permitTtlSeconds: positiveInt(process.env.PERMIT_TTL_SECONDS, 30),
-  maxWaitingTickets: boundedInt(process.env.MAX_WAITING_TICKETS, 10_000, 1_000_000),
-  waitingTimeoutSeconds: boundedInt(process.env.WAITING_TIMEOUT_SECONDS, 900, 86_400, 60),
+  capacity: settingInt('capacity', process.env.CAPACITY, 10),
+  admissionsPerSecond: settingInt('admissionsPerSecond', process.env.ADMISSIONS_PER_SECOND, 2),
+  permitTtlSeconds: settingInt('permitTtlSeconds', process.env.PERMIT_TTL_SECONDS, 30),
+  maxWaitingTickets: settingInt('maxWaitingTickets', process.env.MAX_WAITING_TICKETS, 10_000),
+  waitingTimeoutSeconds: settingInt('waitingTimeoutSeconds', process.env.WAITING_TIMEOUT_SECONDS, 900),
   paused: booleanValue(process.env.PAUSED, false),
   accepting: booleanValue(process.env.ACCEPTING, true),
 };
@@ -201,6 +207,9 @@ async function serveStatic(pathname, response, request, staticRoot) {
         'cache-control': 'no-store',
       }).end('No encontrado');
     });
+    response.once('close', () => {
+      if (!response.writableFinished) stream.destroy();
+    });
     stream.pipe(response);
   } catch {
     sendNotFound();
@@ -228,6 +237,7 @@ async function start() {
         await store.connect();
         store.eventId = eventId;
         store.lastUsedAt = Date.now();
+        store.activeRequests = 0;
         stores.add(store);
         return store;
       })();
@@ -246,7 +256,7 @@ async function start() {
     const now = Date.now();
     for (const store of stores) {
       if (admissionRunning.has(store)) continue;
-      if (storageMode === 'redis' && now - store.lastUsedAt >= REDIS_EVENT_IDLE_TTL_MS) {
+      if (storageMode === 'redis' && store.activeRequests === 0 && now - store.lastUsedAt >= REDIS_EVENT_IDLE_TTL_MS) {
         stores.delete(store);
         storesByEvent.delete(store.eventId);
         store.close().catch((error) => console.error('No se pudo cerrar una actividad inactiva:', error.message));
@@ -284,12 +294,14 @@ async function start() {
         }).end();
         return;
       }
+      request.resume();
       await serveStatic(pathname, response, request, staticRoot);
       return;
     }
 
     let responseStatus = 200;
     const sendJson = (status, value) => {
+      request.resume();
       responseStatus = status;
       response.writeHead(status, {
         ...SECURITY_HEADERS,
@@ -299,6 +311,7 @@ async function start() {
       response.end(JSON.stringify(value));
     };
     const sendText = (status, value) => {
+      request.resume();
       responseStatus = status;
       response.writeHead(status, {
         ...SECURITY_HEADERS,
@@ -352,6 +365,7 @@ async function start() {
       }
       store = await storeForEvent(eventId);
       store.lastUsedAt = Date.now();
+      store.activeRequests += 1;
       if (request.method === 'GET' && pathname === '/api/metrics') {
         const state = await store.getState(Date.now());
         sendText(200, formatPrometheusMetrics(state, eventId));
@@ -433,6 +447,10 @@ async function start() {
         } finally {
           pendingMetricWrites.delete(metricWrite);
         }
+      }
+      if (store) {
+        store.activeRequests = Math.max(0, store.activeRequests - 1);
+        store.lastUsedAt = Date.now();
       }
     }
   });

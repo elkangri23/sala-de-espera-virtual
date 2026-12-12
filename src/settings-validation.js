@@ -1,12 +1,12 @@
-const INTEGER_LIMITS = {
+export const INTEGER_SETTING_LIMITS = Object.freeze({
   capacity: { minimum: 1, maximum: 10_000 },
   admissionsPerSecond: { minimum: 1, maximum: 10_000 },
   permitTtlSeconds: { minimum: 1, maximum: 10_000 },
   maxWaitingTickets: { minimum: 1, maximum: 1_000_000 },
   waitingTimeoutSeconds: { minimum: 60, maximum: 86_400 },
-};
+});
 const BOOLEAN_SETTINGS = ['paused', 'accepting'];
-const ALLOWED_SETTINGS = new Set([...Object.keys(INTEGER_LIMITS), ...BOOLEAN_SETTINGS]);
+const ALLOWED_SETTINGS = new Set([...Object.keys(INTEGER_SETTING_LIMITS), ...BOOLEAN_SETTINGS]);
 
 export class CapacityConflictError extends Error {
   constructor(capacity, occupied) {
@@ -26,7 +26,7 @@ export function validateSettingsUpdate(body) {
   const values = {};
   const unknownKey = Object.keys(body).find((key) => !ALLOWED_SETTINGS.has(key));
   if (unknownKey !== undefined) return { error: `No se puede actualizar el campo ${unknownKey}.` };
-  for (const [key, { minimum, maximum }] of Object.entries(INTEGER_LIMITS)) {
+  for (const [key, { minimum, maximum }] of Object.entries(INTEGER_SETTING_LIMITS)) {
     if (body[key] === undefined) continue;
     const value = body[key];
     if (!Number.isInteger(value) || value < minimum || value > maximum) {

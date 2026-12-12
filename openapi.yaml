@@ -481,7 +481,10 @@ components:
           type: integer
           minimum: 1
           maximum: 9007199254740991
-          description: Aforo configurado. El valor inicial acepta cualquier entero positivo seguro; las actualizaciones por PATCH admiten hasta 10000.
+          description: >-
+            Aforo vigente. Los nuevos valores iniciales y las actualizaciones admiten
+            hasta 10000; Redis y Durable Objects pueden conservar valores mayores
+            persistidos por una versión anterior hasta que se ajusten.
         maxWaitingTickets:
           type: integer
           minimum: 1
@@ -495,12 +498,18 @@ components:
           type: integer
           minimum: 1
           maximum: 9007199254740991
-          description: Ritmo de admisión configurado por segundo. El valor inicial acepta cualquier entero positivo seguro; las actualizaciones por PATCH admiten hasta 10000.
+          description: >-
+            Ritmo vigente por segundo. Los nuevos valores iniciales y las actualizaciones
+            admiten hasta 10000; Redis y Durable Objects pueden conservar valores mayores
+            persistidos por una versión anterior hasta que se ajusten.
         permitTtlSeconds:
           type: integer
           minimum: 1
           maximum: 9007199254740991
-          description: Vigencia configurada del permiso en segundos. El valor inicial acepta cualquier entero positivo seguro; las actualizaciones por PATCH admiten hasta 10000.
+          description: >-
+            Vigencia vigente en segundos. Los nuevos valores iniciales y las actualizaciones
+            admiten hasta 10000; Redis y Durable Objects pueden conservar valores mayores
+            persistidos por una versión anterior hasta que se ajusten.
         paused:
           type: boolean
         accepting:

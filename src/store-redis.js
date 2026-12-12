@@ -45,17 +45,28 @@ for _, id in ipairs(inactive) do
   local raw = redis.call('HGET', KEYS[2], id)
   if raw then
     local ticket = cjson.decode(raw)
-    if ticket.status == 'waiting' and tonumber(ticket.updatedAt or ticket.createdAt) <= cutoff then
-      ticket.status = 'expired'
-      ticket.updatedAt = now
-      redis.call('HSET', KEYS[2], id, cjson.encode(ticket))
+    if ticket.status == 'waiting' then
+      local activityAt = tonumber(ticket.updatedAt or ticket.createdAt)
+      redis.call('ZREM', KEYS[5], id)
+      if activityAt <= cutoff then
+        ticket.status = 'expired'
+        ticket.updatedAt = now
+        redis.call('HSET', KEYS[2], id, cjson.encode(ticket))
+        redis.call('ZREM', KEYS[4], id)
+        if redis.call('HGET', KEYS[6], ticket.clientId) == id then redis.call('HDEL', KEYS[6], ticket.clientId) end
+        redis.call('HINCRBY', KEYS[3], 'waiting', -1)
+        redis.call('HINCRBY', KEYS[3], 'expired', 1)
+      else
+        redis.call('ZADD', KEYS[5], activityAt, id)
+      end
+    else
       redis.call('ZREM', KEYS[4], id)
-      if redis.call('HGET', KEYS[6], ticket.clientId) == id then redis.call('HDEL', KEYS[6], ticket.clientId) end
-      redis.call('HINCRBY', KEYS[3], 'waiting', -1)
-      redis.call('HINCRBY', KEYS[3], 'expired', 1)
+      redis.call('ZREM', KEYS[5], id)
     end
+  else
+    redis.call('ZREM', KEYS[4], id)
+    redis.call('ZREM', KEYS[5], id)
   end
-  redis.call('ZREM', KEYS[5], id)
 end
 return #expired + #inactive
 `;
@@ -136,6 +147,8 @@ return raw
 `;
 
 const ADMIT_WAITING = `
+-- KEYS: tickets, waiting, permits, entered, config, metrics, rate-window, rate-count, waiting-activity, clients.
+-- Expire permits and inactive waiters before calculating capacity and admission rate.
 local now = tonumber(ARGV[1])
 local expired = redis.call('ZRANGEBYSCORE', KEYS[3], '-inf', now)
 for _, id in ipairs(expired) do
@@ -151,6 +164,36 @@ for _, id in ipairs(expired) do
     end
   end
   redis.call('ZREM', KEYS[3], id)
+end
+local waitingTimeoutSeconds = tonumber(redis.call('HGET', KEYS[5], 'waitingTimeoutSeconds') or '900')
+local cutoff = now - waitingTimeoutSeconds * 1000
+local inactive = redis.call('ZRANGEBYSCORE', KEYS[9], '-inf', cutoff)
+for _, id in ipairs(inactive) do
+  local raw = redis.call('HGET', KEYS[1], id)
+  if raw then
+    local ticket = cjson.decode(raw)
+    if ticket.status == 'waiting' then
+      local activityAt = tonumber(ticket.updatedAt or ticket.createdAt)
+      redis.call('ZREM', KEYS[9], id)
+      if activityAt <= cutoff then
+        ticket.status = 'expired'
+        ticket.updatedAt = now
+        redis.call('HSET', KEYS[1], id, cjson.encode(ticket))
+        redis.call('ZREM', KEYS[2], id)
+        if redis.call('HGET', KEYS[10], ticket.clientId) == id then redis.call('HDEL', KEYS[10], ticket.clientId) end
+        redis.call('HINCRBY', KEYS[6], 'waiting', -1)
+        redis.call('HINCRBY', KEYS[6], 'expired', 1)
+      else
+        redis.call('ZADD', KEYS[9], activityAt, id)
+      end
+    else
+      redis.call('ZREM', KEYS[2], id)
+      redis.call('ZREM', KEYS[9], id)
+    end
+  else
+    redis.call('ZREM', KEYS[2], id)
+    redis.call('ZREM', KEYS[9], id)
+  end
 end
 if redis.call('HGET', KEYS[5], 'paused') == 'true' then return 0 end
 local capacity = tonumber(redis.call('HGET', KEYS[5], 'capacity') or '10')
@@ -168,6 +211,7 @@ local occupied = redis.call('ZCARD', KEYS[3]) + entered
 local count = math.min(math.max(0, capacity - occupied), math.max(0, rate - admittedThisSecond), redis.call('ZCARD', KEYS[2]))
 if count <= 0 then return 0 end
 local ids = redis.call('ZRANGE', KEYS[2], 0, count - 1)
+local admittedCount = 0
 for _, id in ipairs(ids) do
   local raw = redis.call('HGET', KEYS[1], id)
   if raw then
@@ -184,11 +228,18 @@ for _, id in ipairs(ids) do
       redis.call('ZADD', KEYS[3], expires, id)
       redis.call('HINCRBY', KEYS[6], 'waiting', -1)
       redis.call('HINCRBY', KEYS[6], 'admitted', 1)
+      admittedCount = admittedCount + 1
+    else
+      redis.call('ZREM', KEYS[2], id)
+      redis.call('ZREM', KEYS[9], id)
     end
+  else
+    redis.call('ZREM', KEYS[2], id)
+    redis.call('ZREM', KEYS[9], id)
   end
 end
-redis.call('INCRBY', KEYS[8], #ids)
-return #ids
+if admittedCount > 0 then redis.call('INCRBY', KEYS[8], admittedCount) end
+return admittedCount
 `;
 
 const ENTER_TICKET = `
@@ -402,9 +453,8 @@ export class RedisStore {
   }
 
   async processAdmissions(now) {
-    await this.expirePermits(now);
     const admitted = await this.client.eval(ADMIT_WAITING, {
-      keys: [this.keys.tickets, this.keys.waiting, this.keys.permits, this.keys.entered, this.keys.config, this.keys.metrics, this.keys.rateWindow, this.keys.rateCount, this.keys.waitingActivity],
+      keys: [this.keys.tickets, this.keys.waiting, this.keys.permits, this.keys.entered, this.keys.config, this.keys.metrics, this.keys.rateWindow, this.keys.rateCount, this.keys.waitingActivity, this.keys.clients],
       arguments: [String(now)],
     });
     if (now >= this.nextTerminalCleanupAt) {

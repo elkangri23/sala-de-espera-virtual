@@ -15,9 +15,10 @@ import { validateJoinPayload } from './request-validation.js';
 const root = fileURLToPath(new URL('../public/', import.meta.url));
 const publicRoot = resolve(root);
 const MAX_JSON_BODY_BYTES = 16_384;
+const MEMORY_TERMINAL_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 const REDIS_EVENT_IDLE_TTL_MS = boundedInt(process.env.REDIS_EVENT_IDLE_TTL_SECONDS, 900, 86_400, 60) * 1000;
 const MAX_MEMORY_EVENTS = boundedInt(process.env.MAX_MEMORY_EVENTS, 1_000, 100_000);
-const port = positiveInt(process.env.PORT, 3000);
+const port = boundedInt(process.env.PORT, 3000, 65_535);
 const storageMode = process.env.STORAGE ?? 'memory';
 const defaultEventId = process.env.EVENT_ID || 'demo';
 const adminToken = process.env.ADMIN_TOKEN?.trim() || null;
@@ -41,11 +42,6 @@ const defaultConfig = {
   paused: booleanValue(process.env.PAUSED, false),
   accepting: booleanValue(process.env.ACCEPTING, true),
 };
-
-function positiveInt(value, fallback) {
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
 
 function boundedInt(value, fallback, maximum, minimum = 1) {
   const parsed = Number(value);
@@ -219,7 +215,12 @@ async function serveStatic(pathname, response, request, staticRoot) {
 async function start() {
   const staticRoot = await realpath(publicRoot);
   const stores = new Set();
+  const activeMemoryStores = new Set();
   const storesByEvent = new Map();
+  const syncActiveMemoryStore = (store) => {
+    if (store.metrics.waiting === 0 && store.metrics.admitted === 0) activeMemoryStores.delete(store);
+    else activeMemoryStores.add(store);
+  };
   const storeForEvent = (eventId) => {
     if (!/^[a-zA-Z0-9._-]{1,64}$/.test(eventId)) {
       throw new ClientInputError('event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).');
@@ -252,18 +253,22 @@ async function start() {
   await storeForEvent(defaultEventId);
   const admissionRunning = new WeakSet();
   const pendingAdmissions = new Set();
+  let lastMemoryTerminalCleanupAt = Date.now();
   const admissionTimer = setInterval(() => {
     const now = Date.now();
-    for (const store of stores) {
+    if (storageMode === 'memory' && now - lastMemoryTerminalCleanupAt >= MEMORY_TERMINAL_CLEANUP_INTERVAL_MS) {
+      for (const store of stores) {
+        if (!activeMemoryStores.has(store)) store.pruneTerminalTickets(now, true);
+      }
+      lastMemoryTerminalCleanupAt = now;
+    }
+    const storesToProcess = storageMode === 'memory' ? activeMemoryStores : stores;
+    for (const store of storesToProcess) {
       if (admissionRunning.has(store)) continue;
       if (storageMode === 'redis' && store.activeRequests === 0 && now - store.lastUsedAt >= REDIS_EVENT_IDLE_TTL_MS) {
         stores.delete(store);
         storesByEvent.delete(store.eventId);
         store.close().catch((error) => console.error('No se pudo cerrar una actividad inactiva:', error.message));
-        continue;
-      }
-      if (storageMode === 'memory' && store.metrics.waiting === 0 && store.metrics.admitted === 0) {
-        store.pruneTerminalTickets(now);
         continue;
       }
       admissionRunning.add(store);
@@ -273,6 +278,7 @@ async function start() {
         .finally(() => {
           admissionRunning.delete(store);
           pendingAdmissions.delete(task);
+          if (storageMode === 'memory') syncActiveMemoryStore(store);
         });
       pendingAdmissions.add(task);
     }
@@ -370,6 +376,7 @@ async function start() {
       store = await storeForEvent(eventId);
       store.lastUsedAt = Date.now();
       store.activeRequests += 1;
+      if (storageMode === 'memory') activeMemoryStores.add(store);
       if (request.method === 'GET' && pathname === '/api/metrics') {
         const state = await store.getState(Date.now());
         sendText(200, formatPrometheusMetrics(state, eventId));
@@ -455,6 +462,7 @@ async function start() {
       if (store) {
         store.activeRequests = Math.max(0, store.activeRequests - 1);
         store.lastUsedAt = Date.now();
+        if (storageMode === 'memory') syncActiveMemoryStore(store);
       }
     }
   });

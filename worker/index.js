@@ -37,6 +37,7 @@ export default {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) {
       if (!['GET', 'HEAD'].includes(request.method)) {
+        await cancelRequestBody(request);
         return withSecurityHeaders(new Response(null, {
           status: 405,
           headers: { allow: 'GET, HEAD', 'cache-control': 'no-store' },
@@ -58,22 +59,22 @@ export default {
       ? defaultEventId
       : requestedEventId;
     if (!/^[a-zA-Z0-9._-]{1,64}$/.test(eventId)) {
-      return apiError('event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).', 400);
+      return rejectWithApiError(request, 'event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).', 400);
     }
     if (!eventIsAllowed(eventId, env)) {
-      return apiError('Esta actividad no está permitida por ALLOWED_EVENT_IDS.', 403);
+      return rejectWithApiError(request, 'Esta actividad no está permitida por ALLOWED_EVENT_IDS.', 403);
     }
 
     const allowedMethods = allowedMethodsForPath(url.pathname);
-    if (!allowedMethods) return apiError('Ruta no encontrada.', 404);
+    if (!allowedMethods) return rejectWithApiError(request, 'Ruta no encontrada.', 404);
     if (!allowedMethods.includes(request.method)) {
-      return apiError('Método HTTP no permitido para esta ruta.', 405, {
+      return rejectWithApiError(request, 'Método HTTP no permitido para esta ruta.', 405, {
         allow: allowedMethods.join(', '),
       });
     }
     const ticketRoute = url.pathname.match(/^\/api\/tickets\/([^/]+)(?:\/enter)?$/);
     if (ticketRoute && !isValidTicketId(ticketRoute[1])) {
-      return apiError('El ID del turno debe ser un UUID válido.', 400);
+      return rejectWithApiError(request, 'El ID del turno debe ser un UUID válido.', 400);
     }
     if (request.method === 'POST' && url.pathname === '/api/join') {
       const validationRequest = request.clone();
@@ -81,15 +82,15 @@ export default {
         const validation = validateJoinPayload(await readJson(validationRequest));
         if (validation.error) {
           await Promise.all([
-            request.body?.cancel().catch(() => {}),
-            validationRequest.body?.cancel().catch(() => {}),
+            cancelRequestBody(request),
+            cancelRequestBody(validationRequest),
           ]);
           return apiError(validation.error, 400);
         }
       } catch (error) {
         await Promise.all([
-          request.body?.cancel().catch(() => {}),
-          validationRequest.body?.cancel().catch(() => {}),
+          cancelRequestBody(request),
+          cancelRequestBody(validationRequest),
         ]);
         if (error instanceof UnsupportedMediaTypeError) return apiError(error.message, 415);
         if (error instanceof ClientInputError) return apiError(error.message, 400);
@@ -105,7 +106,7 @@ export default {
       booleanValue(env.REQUIRE_ADMIN_TOKEN, false),
     )) {
       const action = resetOperation ? 'reiniciar la actividad' : 'cambiar la configuración';
-      return apiError(`Se requiere un token de operador válido para ${action}.`, 401);
+      return rejectWithApiError(request, `Se requiere un token de operador válido para ${action}.`, 401);
     }
     const id = env.QUEUE.idFromName(eventId);
     const objectRequest = request.method === 'GET' && url.pathname === '/api/metrics' && url.searchParams.get('event') !== eventId
@@ -120,6 +121,19 @@ function apiError(message, status, headers = {}) {
     { error: message },
     { status, headers: { 'cache-control': 'no-store', ...headers } },
   ));
+}
+
+async function cancelRequestBody(request) {
+  try {
+    await request.body?.cancel();
+  } catch {
+    // El cuerpo puede estar ya cancelado o consumido.
+  }
+}
+
+async function rejectWithApiError(request, message, status, headers = {}) {
+  await cancelRequestBody(request);
+  return apiError(message, status, headers);
 }
 
 export class QueueDurableObject extends DurableObject {
@@ -297,6 +311,7 @@ export class QueueDurableObject extends DurableObject {
       console.error('Error en Durable Object:', error.message);
       return sendJson(503, { error: 'El servicio no está disponible temporalmente.' });
     } finally {
+      await cancelRequestBody(request);
       if (!resetCompleted && path !== '/api/health' && path !== '/api/metrics') {
         this.increment('requests', 1);
         if (responseStatus >= 400) this.increment('errors', 1);
@@ -593,10 +608,11 @@ export class QueueDurableObject extends DurableObject {
 async function readJson(request) {
   const contentType = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
   if (contentType !== 'application/json') {
+    await cancelRequestBody(request);
     throw new UnsupportedMediaTypeError('El content-type debe ser application/json.');
   }
   if (Number(request.headers.get('content-length')) > MAX_JSON_BODY_BYTES) {
-    request.body?.cancel().catch(() => {});
+    await cancelRequestBody(request);
     throw new ClientInputError('El cuerpo de la solicitud es demasiado grande.');
   }
   let text = '';
@@ -610,7 +626,7 @@ async function readJson(request) {
         if (done) break;
         bytes += value.byteLength;
         if (bytes > MAX_JSON_BODY_BYTES) {
-          reader.cancel().catch(() => {});
+          await reader.cancel().catch(() => {});
           throw new ClientInputError('El cuerpo de la solicitud es demasiado grande.');
         }
         text += decoder.decode(value, { stream: true });

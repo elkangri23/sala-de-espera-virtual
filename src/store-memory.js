@@ -5,6 +5,22 @@ const DEFAULT_TERMINAL_RETENTION_MS = terminalRetentionMilliseconds(DEFAULT_TERM
 const TERMINAL_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 const ACTIVITY_HEARTBEAT_INTERVAL_MS = 30_000;
 
+function emptyMetrics() {
+  return {
+    requests: 0,
+    errors: 0,
+    latencyTotalMs: 0,
+    total: 0,
+    waiting: 0,
+    admitted: 0,
+    rejectedFull: 0,
+    rejectedClosed: 0,
+    expired: 0,
+    cancelled: 0,
+    entered: 0,
+  };
+}
+
 export class MemoryStore {
   constructor(defaultConfig, terminalRetentionMs = DEFAULT_TERMINAL_RETENTION_MS) {
     this.config = { ...defaultConfig };
@@ -13,7 +29,7 @@ export class MemoryStore {
     this.waitingTicketIds = new Set();
     this.terminalTicketIds = new Set();
     this.clientTickets = new Map();
-    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, waiting: 0, admitted: 0, rejectedFull: 0, rejectedClosed: 0, expired: 0, cancelled: 0, entered: 0 };
+    this.metrics = emptyMetrics();
     this.sequence = 1;
     this.admissionWindow = -1;
     this.admittedThisSecond = 0;
@@ -58,8 +74,8 @@ export class MemoryStore {
     this.pruneTerminalTickets(now);
   }
 
-  pruneTerminalTickets(now) {
-    if (now - this.lastTerminalCleanupAt < TERMINAL_CLEANUP_INTERVAL_MS) return;
+  pruneTerminalTickets(now, force = false) {
+    if (!force && now - this.lastTerminalCleanupAt < TERMINAL_CLEANUP_INTERVAL_MS) return;
     this.lastTerminalCleanupAt = now;
     const cutoff = now - this.terminalRetentionMs;
     for (const id of this.terminalTicketIds) {
@@ -167,7 +183,7 @@ export class MemoryStore {
     this.terminalTicketIds.clear();
     this.clientTickets.clear();
     this.sequence = 1;
-    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, waiting: 0, admitted: 0, rejectedFull: 0, rejectedClosed: 0, expired: 0, cancelled: 0, entered: 0 };
+    this.metrics = emptyMetrics();
     this.lastTerminalCleanupAt = 0;
     this.admissionWindow = -1;
     this.admittedThisSecond = 0;

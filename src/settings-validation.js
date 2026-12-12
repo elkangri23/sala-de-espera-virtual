@@ -24,6 +24,9 @@ export class WaitingLimitConflictError extends Error {
 
 export function validateSettingsUpdate(body) {
   const values = {};
+  if (Object.keys(body).length === 0) {
+    return { error: 'Debe indicarse al menos un ajuste para actualizar.' };
+  }
   const unknownKey = Object.keys(body).find((key) => !ALLOWED_SETTINGS.has(key));
   if (unknownKey !== undefined) return { error: `No se puede actualizar el campo ${unknownKey}.` };
   for (const [key, { minimum, maximum }] of Object.entries(INTEGER_SETTING_LIMITS)) {

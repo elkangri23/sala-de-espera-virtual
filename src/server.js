@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -118,29 +118,40 @@ async function readJson(request) {
   return value;
 }
 
-async function serveStatic(pathname, response) {
+function isOutsideRoot(rootPath, candidatePath) {
+  const relativePath = relative(rootPath, candidatePath);
+  return relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath);
+}
+
+async function serveStatic(pathname, response, request, staticRoot) {
+  const headOnly = request.method === 'HEAD';
+  const sendNotFound = () => {
+    const body = 'No encontrado';
+    response.writeHead(404, {
+      ...SECURITY_HEADERS,
+      'content-type': 'text/plain; charset=utf-8',
+      'content-length': Buffer.byteLength(body),
+      'cache-control': 'no-store',
+    }).end(headOnly ? undefined : body);
+  };
   let requested;
   try {
     requested = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1));
   } catch {
-    response.writeHead(404, {
-      ...SECURITY_HEADERS,
-      'content-type': 'text/plain; charset=utf-8',
-      'cache-control': 'no-store',
-    }).end('No encontrado');
+    sendNotFound();
     return;
   }
-  const file = resolve(publicRoot, requested);
-  const relativeFile = relative(publicRoot, file);
-  if (relativeFile === '..' || relativeFile.startsWith(`..${sep}`) || isAbsolute(relativeFile)) {
-    response.writeHead(404, {
-      ...SECURITY_HEADERS,
-      'content-type': 'text/plain; charset=utf-8',
-      'cache-control': 'no-store',
-    }).end('No encontrado');
+  const requestedFile = resolve(staticRoot, requested);
+  if (isOutsideRoot(staticRoot, requestedFile)) {
+    sendNotFound();
     return;
   }
   try {
+    const file = await realpath(requestedFile);
+    if (isOutsideRoot(staticRoot, file)) {
+      sendNotFound();
+      return;
+    }
     const info = await stat(file);
     if (!info.isFile()) throw new Error('No es un archivo');
     const types = {
@@ -149,6 +160,38 @@ async function serveStatic(pathname, response) {
       '.js': 'text/javascript; charset=utf-8',
       '.svg': 'image/svg+xml',
     };
+    const etag = `W/"${info.dev.toString(16)}-${info.ino.toString(16)}-${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}-${Math.trunc(info.ctimeMs).toString(16)}"`;
+    const lastModified = info.mtime.toUTCString();
+    const ifNoneMatchHeader = request.headers['if-none-match'];
+    const ifNoneMatch = Array.isArray(ifNoneMatchHeader) ? ifNoneMatchHeader.join(',') : ifNoneMatchHeader;
+    const ifModifiedSince = Date.parse(request.headers['if-modified-since'] ?? '');
+    const notModified = ifNoneMatch !== undefined
+      ? ifNoneMatch.split(',').some((candidate) => {
+        const tag = candidate.trim();
+        return tag === '*' || tag.replace(/^W\//i, '') === etag.replace(/^W\//, '');
+      })
+      : Number.isFinite(ifModifiedSince) && Math.trunc(info.mtimeMs / 1000) * 1000 <= ifModifiedSince;
+    if (notModified) {
+      response.writeHead(304, {
+        ...SECURITY_HEADERS,
+        etag,
+        'last-modified': lastModified,
+        'cache-control': 'no-cache',
+      }).end();
+      return;
+    }
+    response.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'content-type': types[extname(file)] ?? 'application/octet-stream',
+      'content-length': info.size,
+      'cache-control': 'no-cache',
+      etag,
+      'last-modified': lastModified,
+    });
+    if (headOnly) {
+      response.end();
+      return;
+    }
     const stream = createReadStream(file);
     stream.once('error', () => {
       if (response.headersSent) response.destroy();
@@ -158,22 +201,14 @@ async function serveStatic(pathname, response) {
         'cache-control': 'no-store',
       }).end('No encontrado');
     });
-    response.writeHead(200, {
-      ...SECURITY_HEADERS,
-      'content-type': types[extname(file)] ?? 'application/octet-stream',
-      'cache-control': 'no-cache',
-    });
     stream.pipe(response);
   } catch {
-    response.writeHead(404, {
-      ...SECURITY_HEADERS,
-      'content-type': 'text/plain; charset=utf-8',
-      'cache-control': 'no-store',
-    }).end('No encontrado');
+    sendNotFound();
   }
 }
 
 async function start() {
+  const staticRoot = await realpath(publicRoot);
   const stores = new Set();
   const storesByEvent = new Map();
   const storeForEvent = (eventId) => {
@@ -206,6 +241,7 @@ async function start() {
 
   await storeForEvent(defaultEventId);
   const admissionRunning = new WeakSet();
+  const pendingAdmissions = new Set();
   const admissionTimer = setInterval(() => {
     const now = Date.now();
     for (const store of stores) {
@@ -217,20 +253,38 @@ async function start() {
         continue;
       }
       admissionRunning.add(store);
-      Promise.resolve()
+      const task = Promise.resolve()
         .then(() => store.processAdmissions(now))
         .catch((error) => console.error('No se pudo procesar una cola:', error.message))
-        .finally(() => admissionRunning.delete(store));
+        .finally(() => {
+          admissionRunning.delete(store);
+          pendingAdmissions.delete(task);
+        });
+      pendingAdmissions.add(task);
     }
   }, 1000);
   admissionTimer.unref();
 
-  const server = createServer(async (request, response) => {
+  const pendingMetricWrites = new Set();
+  const server = createServer({
+    headersTimeout: 10_000,
+    requestTimeout: 30_000,
+    connectionsCheckingInterval: 1_000,
+  }, async (request, response) => {
     const startedAt = performance.now();
     const url = new URL(request.url, 'http://localhost');
     const pathname = url.pathname;
     if (!pathname.startsWith('/api/')) {
-      await serveStatic(pathname, response);
+      if (!['GET', 'HEAD'].includes(request.method)) {
+        request.resume();
+        response.writeHead(405, {
+          ...SECURITY_HEADERS,
+          allow: 'GET, HEAD',
+          'cache-control': 'no-store',
+        }).end();
+        return;
+      }
+      await serveStatic(pathname, response, request, staticRoot);
       return;
     }
 
@@ -259,7 +313,7 @@ async function start() {
     let joinClientId;
     try {
       const requestedEventId = url.searchParams.get('event');
-      const eventId = requestedEventId === null ? defaultEventId : requestedEventId;
+      const eventId = pathname === '/api/health' || requestedEventId === null ? defaultEventId : requestedEventId;
       if (!/^[a-zA-Z0-9._-]{1,64}$/.test(eventId)) {
         throw new ClientInputError('event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).');
       }
@@ -369,21 +423,29 @@ async function start() {
       }
       else response.destroy(error);
     } finally {
-      if (store && !resetCompleted) {
+      if (store && !resetCompleted && pathname !== '/api/health' && pathname !== '/api/metrics') {
+        const metricWrite = store.recordRequest(responseStatus, performance.now() - startedAt);
+        pendingMetricWrites.add(metricWrite);
         try {
-          await store.recordRequest(responseStatus, performance.now() - startedAt);
+          await metricWrite;
         } catch (error) {
           console.error('No se pudo guardar la métrica:', error.message);
+        } finally {
+          pendingMetricWrites.delete(metricWrite);
         }
       }
     }
   });
 
-  const close = async () => {
+  let shuttingDown = false;
+  const close = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     clearInterval(admissionTimer);
-    server.close(async () => {
-      await Promise.all([...stores].map((store) => store.close()));
-      process.exit(0);
+    server.close(() => {
+      Promise.allSettled([...pendingAdmissions, ...pendingMetricWrites])
+        .then(() => Promise.allSettled([...stores].map((store) => store.close())))
+        .then(() => process.exit(0));
     });
   };
   process.once('SIGINT', close);

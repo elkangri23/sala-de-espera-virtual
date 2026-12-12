@@ -53,6 +53,8 @@ const activityTitleSuffix = eventId
   : '';
 const storageScope = eventId ? `:${encodeURIComponent(eventId)}` : '';
 const UUID_PATTERN = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const CLIENT_ID_PATTERN = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
+const SECURE_ID_UNAVAILABLE_MESSAGE = 'No se pudo generar un identificador seguro en este navegador; revisa sus permisos o actualízalo para solicitar un turno.';
 function setDocumentTitle(title) {
   document.title = `${title}${activityTitleSuffix}`;
 }
@@ -79,6 +81,7 @@ const queueHistory = loadQueueHistory();
 
 const $ = (selector) => document.querySelector(selector);
 const joinButton = $('#join-button');
+if (!clientId) joinButton.disabled = true;
 const enterButton = $('#enter-button');
 const leaveButton = $('#leave-button');
 const ticketState = $('#ticket-state');
@@ -95,6 +98,9 @@ if (ticketId && !UUID_PATTERN.test(ticketId)) {
 adminTokenInput.value = readStoredValue('session', 'sala-espera-admin-token') ?? '';
 function renderStorageNotice() {
   const notices = [];
+  if (!clientId) {
+    notices.push('No se puede solicitar un turno sin generar un identificador seguro; revisa los permisos o actualiza el navegador.');
+  }
   if (!persistentStorageAvailable) {
     notices.push('Este navegador bloquea el almacenamiento local; el turno puede perderse al recargar.');
   }
@@ -185,7 +191,7 @@ function updateJoinControl() {
   const queueClosed = currentState?.config.accepting === false;
   const queueFull = Boolean(currentState && currentState.metrics.waiting >= currentState.config.maxWaitingTickets);
   const activityLimitReached = appNotice.dataset.kind === 'activity-limit';
-  joinButton.disabled = joinInFlight || (!hasActiveTicket && (queueClosed || queueFull || activityLimitReached));
+  joinButton.disabled = joinInFlight || !clientId || (!hasActiveTicket && (queueClosed || queueFull || activityLimitReached));
   if (hasActiveTicket) {
     hideNotice('queue-closed');
     hideNotice('queue-full');
@@ -203,27 +209,29 @@ function updateJoinControl() {
 
 function getOrCreateClientId() {
   let id = readStoredValue('local', CLIENT_KEY);
-  if (!id || !UUID_PATTERN.test(id)) {
+  if (!id || !CLIENT_ID_PATTERN.test(id)) {
     id = createClientId();
-    writeStoredValue('local', CLIENT_KEY, id);
+    if (!CLIENT_ID_PATTERN.test(id ?? '')) id = null;
+    if (id) writeStoredValue('local', CLIENT_KEY, id);
   }
   return id;
 }
 
 function createClientId() {
   const browserCrypto = globalThis.crypto;
-  if (typeof browserCrypto?.randomUUID === 'function') return browserCrypto.randomUUID();
+  try {
+    if (typeof browserCrypto?.randomUUID === 'function') return browserCrypto.randomUUID();
+    if (typeof browserCrypto?.getRandomValues !== 'function') return null;
 
-  const bytes = new Uint8Array(16);
-  if (typeof browserCrypto?.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
     browserCrypto.getRandomValues(bytes);
-  } else {
-    for (let index = 0; index < bytes.length; index += 1) bytes[index] = Math.floor(Math.random() * 256);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  } catch {
+    return null;
   }
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function recordQueueHistory(state) {
@@ -473,7 +481,11 @@ async function request(path, options = {}) {
     }
     return body;
   } catch (error) {
-    if (error.name === 'AbortError') throw new Error('La solicitud tardó demasiado. Se conservará tu turno y volveremos a intentarlo.');
+    if (error.name === 'AbortError') {
+      const timeoutError = new Error('La solicitud tardó demasiado. No se pudo confirmar su resultado; comprueba el estado antes de repetir una acción.');
+      timeoutError.code = 'REQUEST_TIMEOUT';
+      throw timeoutError;
+    }
     throw error;
   } finally {
     clearTimeout(timeout);
@@ -544,6 +556,10 @@ function validateState(state) {
 }
 
 async function joinQueue() {
+  if (!clientId) {
+    showNotice(SECURE_ID_UNAVAILABLE_MESSAGE, 'secure-random-unavailable');
+    return;
+  }
   const join = () => request('/api/join', { method: 'POST', body: JSON.stringify({ clientId }) });
   try {
     setTicket(await join());
@@ -978,6 +994,8 @@ joinButton.addEventListener('click', async () => {
   } catch (error) {
     if (error.code === 'MEMORY_EVENT_LIMIT') {
       showNotice(error.message, 'activity-limit');
+    } else if (error.code === 'REQUEST_TIMEOUT') {
+      showNotice('No pudimos confirmar si se creó el turno. Solicítalo de nuevo en esta pestaña para recuperarlo sin duplicarlo.', 'entry');
     } else if (error.status === 409 || error.status === 429) {
       showNotice(error.message, error.status === 429 ? 'queue-full' : 'queue-closed');
       await refreshState();

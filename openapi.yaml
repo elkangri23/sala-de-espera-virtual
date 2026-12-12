@@ -25,7 +25,8 @@ paths:
         Devuelve métricas agregadas de la actividad seleccionada como texto compatible
         con Prometheus 0.0.4, incluidos el tiempo de espera del turno más antiguo y
         los indicadores de pausa y aceptación de turnos. Los contadores se reinician
-        al ejecutar `POST /api/reset`.
+        al ejecutar `POST /api/reset`. Las llamadas a `/api/metrics` y `/api/health`
+        no se incluyen en los contadores de solicitudes, errores ni latencia que devuelve.
       parameters:
         - $ref: '#/components/parameters/event'
       responses:
@@ -92,9 +93,10 @@ paths:
               properties:
                 clientId:
                   type: string
-                  minLength: 8
-                  maxLength: 100
-                  description: Identificador estable generado por el cliente.
+                  format: uuid
+                  description: UUID versión 4 aleatorio que el cliente reutiliza en reintentos idempotentes; debe mantenerse privado porque permite recuperar el turno.
+                  pattern: '^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-4[a-fA-F0-9]{3}-[89abAB][a-fA-F0-9]{3}-[a-fA-F0-9]{12}$'
+                  example: 550e8400-e29b-41d4-a716-446655440000
       responses:
         '200':
           description: Turno creado o recuperado.
@@ -319,8 +321,7 @@ paths:
     get:
       tags: [Servicio]
       summary: Comprobar la disponibilidad del almacenamiento
-      parameters:
-        - $ref: '#/components/parameters/event'
+      description: Comprueba el backend usando la actividad predeterminada; ignora el parámetro `event`.
       responses:
         '200':
           description: Servicio disponible.
@@ -337,12 +338,6 @@ paths:
                     enum: [memory, redis, cloudflare-durable-objects]
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/ForbiddenActivity'
-        '429':
-          $ref: '#/components/responses/MemoryActivityLimit'
         '503':
           $ref: '#/components/responses/Unavailable'
 

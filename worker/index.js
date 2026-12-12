@@ -36,6 +36,12 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) {
+      if (!['GET', 'HEAD'].includes(request.method)) {
+        return withSecurityHeaders(new Response(null, {
+          status: 405,
+          headers: { allow: 'GET, HEAD', 'cache-control': 'no-store' },
+        }));
+      }
       const assetResponse = await env.ASSETS.fetch(request);
       const headers = new Headers(assetResponse.headers);
       headers.set('cache-control', assetResponse.ok ? 'no-cache' : 'no-store');
@@ -47,7 +53,10 @@ export default {
     }
 
     const requestedEventId = url.searchParams.get('event');
-    const eventId = requestedEventId === null ? (env.EVENT_ID || 'demo') : requestedEventId;
+    const defaultEventId = env.EVENT_ID || 'demo';
+    const eventId = url.pathname === '/api/health' || requestedEventId === null
+      ? defaultEventId
+      : requestedEventId;
     if (!/^[a-zA-Z0-9._-]{1,64}$/.test(eventId)) {
       return apiError('event solo puede contener letras, números, punto, guion y guion bajo (máximo 64 caracteres).', 400);
     }
@@ -67,10 +76,21 @@ export default {
       return apiError('El ID del turno debe ser un UUID válido.', 400);
     }
     if (request.method === 'POST' && url.pathname === '/api/join') {
+      const validationRequest = request.clone();
       try {
-        const validation = validateJoinPayload(await readJson(request.clone()));
-        if (validation.error) return apiError(validation.error, 400);
+        const validation = validateJoinPayload(await readJson(validationRequest));
+        if (validation.error) {
+          await Promise.all([
+            request.body?.cancel().catch(() => {}),
+            validationRequest.body?.cancel().catch(() => {}),
+          ]);
+          return apiError(validation.error, 400);
+        }
       } catch (error) {
+        await Promise.all([
+          request.body?.cancel().catch(() => {}),
+          validationRequest.body?.cancel().catch(() => {}),
+        ]);
         if (error instanceof UnsupportedMediaTypeError) return apiError(error.message, 415);
         if (error instanceof ClientInputError) return apiError(error.message, 400);
         throw error;
@@ -180,11 +200,11 @@ export class QueueDurableObject extends DurableObject {
           allow: allowedMethods.join(', '),
         });
       }
-      await this.pruneTerminalTickets(Date.now());
       if (request.method === 'GET' && path === '/api/health') {
         this.ctx.storage.sql.exec('SELECT 1 AS ready').one();
         return sendJson(200, { status: 'ok', storage: 'cloudflare-durable-objects' });
       }
+      await this.pruneTerminalTickets(Date.now());
       if (request.method === 'GET' && path === '/api/metrics') {
         const state = await this.getState(Date.now());
         return sendText(200, formatPrometheusMetrics(state, url.searchParams.get('event') || 'demo'));
@@ -276,7 +296,7 @@ export class QueueDurableObject extends DurableObject {
       console.error('Error en Durable Object:', error.message);
       return sendJson(503, { error: 'El servicio no está disponible temporalmente.' });
     } finally {
-      if (!resetCompleted) {
+      if (!resetCompleted && path !== '/api/health' && path !== '/api/metrics') {
         this.increment('requests', 1);
         if (responseStatus >= 400) this.increment('errors', 1);
         this.increment('latency_total_ms', performance.now() - startedAt);
@@ -575,7 +595,7 @@ async function readJson(request) {
     throw new UnsupportedMediaTypeError('El content-type debe ser application/json.');
   }
   if (Number(request.headers.get('content-length')) > MAX_JSON_BODY_BYTES) {
-    await request.body?.cancel().catch(() => {});
+    request.body?.cancel().catch(() => {});
     throw new ClientInputError('El cuerpo de la solicitud es demasiado grande.');
   }
   let text = '';
@@ -589,7 +609,7 @@ async function readJson(request) {
         if (done) break;
         bytes += value.byteLength;
         if (bytes > MAX_JSON_BODY_BYTES) {
-          await reader.cancel().catch(() => {});
+          reader.cancel().catch(() => {});
           throw new ClientInputError('El cuerpo de la solicitud es demasiado grande.');
         }
         text += decoder.decode(value, { stream: true });

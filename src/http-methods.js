@@ -9,6 +9,7 @@ const routeMethods = [
   [/^\/api\/health$/, ['GET']],
 ];
 const ticketIdPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const clientIdPattern = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 
 export function allowedMethodsForPath(pathname) {
   return routeMethods.find(([pattern]) => pattern.test(pathname))?.[1] ?? null;
@@ -16,4 +17,8 @@ export function allowedMethodsForPath(pathname) {
 
 export function isValidTicketId(ticketId) {
   return typeof ticketId === 'string' && ticketIdPattern.test(ticketId);
+}
+
+export function isValidClientId(clientId) {
+  return typeof clientId === 'string' && clientIdPattern.test(clientId);
 }

@@ -9,8 +9,10 @@ export class MemoryStore {
   constructor(defaultConfig, terminalRetentionMs = DEFAULT_TERMINAL_RETENTION_MS) {
     this.config = { ...defaultConfig };
     this.tickets = new Map();
+    this.activeTicketIds = new Set();
+    this.terminalTicketIds = new Set();
     this.clientTickets = new Map();
-    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, waiting: 0, rejectedFull: 0, rejectedClosed: 0, expired: 0, cancelled: 0, entered: 0 };
+    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, waiting: 0, admitted: 0, rejectedFull: 0, rejectedClosed: 0, expired: 0, cancelled: 0, entered: 0 };
     this.sequence = 1;
     this.admissionWindow = -1;
     this.admittedThisSecond = 0;
@@ -28,16 +30,26 @@ export class MemoryStore {
 
   expirePermits(now) {
     const waitingCutoff = now - this.config.waitingTimeoutSeconds * 1000;
-    for (const ticket of this.tickets.values()) {
+    for (const id of this.activeTicketIds) {
+      const ticket = this.tickets.get(id);
+      if (!ticket) {
+        this.activeTicketIds.delete(id);
+        continue;
+      }
       if (ticket.status === 'waiting' && ticket.updatedAt <= waitingCutoff) {
         ticket.status = 'expired';
         ticket.updatedAt = now;
         this.metrics.expired += 1;
         this.metrics.waiting -= 1;
+        this.activeTicketIds.delete(ticket.id);
+        this.terminalTicketIds.add(ticket.id);
       } else if (ticket.status === 'admitted' && ticket.permitExpiresAt <= now) {
         ticket.status = 'expired';
         ticket.updatedAt = now;
         this.metrics.expired += 1;
+        this.metrics.admitted -= 1;
+        this.activeTicketIds.delete(ticket.id);
+        this.terminalTicketIds.add(ticket.id);
       }
     }
     this.pruneTerminalTickets(now);
@@ -47,9 +59,15 @@ export class MemoryStore {
     if (now - this.lastTerminalCleanupAt < TERMINAL_CLEANUP_INTERVAL_MS) return;
     this.lastTerminalCleanupAt = now;
     const cutoff = now - this.terminalRetentionMs;
-    for (const [id, ticket] of this.tickets) {
-      if (!['entered', 'expired', 'cancelled'].includes(ticket.status) || ticket.updatedAt > cutoff) continue;
+    for (const id of this.terminalTicketIds) {
+      const ticket = this.tickets.get(id);
+      if (!ticket || !['entered', 'expired', 'cancelled'].includes(ticket.status)) {
+        this.terminalTicketIds.delete(id);
+        continue;
+      }
+      if (ticket.updatedAt > cutoff) continue;
       this.tickets.delete(id);
+      this.terminalTicketIds.delete(id);
       if (this.clientTickets.get(ticket.clientId) === id) this.clientTickets.delete(ticket.clientId);
     }
   }
@@ -73,6 +91,7 @@ export class MemoryStore {
     }
     ticket = { id, clientId, sequence: this.sequence++, status: 'waiting', createdAt: now, updatedAt: now };
     this.tickets.set(ticket.id, ticket);
+    this.activeTicketIds.add(ticket.id);
     this.clientTickets.set(clientId, ticket.id);
     this.metrics.total += 1;
     this.metrics.waiting += 1;
@@ -96,7 +115,10 @@ export class MemoryStore {
       ticket.status = 'entered';
       ticket.updatedAt = now;
       ticket.enteredAt = now;
+      this.metrics.admitted -= 1;
       this.metrics.entered += 1;
+      this.activeTicketIds.delete(ticket.id);
+      this.terminalTicketIds.add(ticket.id);
     }
     return { status: ticket.status, ticket: this.publicTicket(ticket) };
   }
@@ -110,6 +132,8 @@ export class MemoryStore {
       ticket.updatedAt = now;
       this.metrics.cancelled += 1;
       this.metrics.waiting -= 1;
+      this.activeTicketIds.delete(ticket.id);
+      this.terminalTicketIds.add(ticket.id);
     } else if (ticket.status !== 'cancelled' && ticket.status !== 'expired') {
       return { status: 'conflict', ticket: this.publicTicket(ticket) };
     }
@@ -119,8 +143,8 @@ export class MemoryStore {
   async updateSettings(values) {
     const now = Date.now();
     this.expirePermits(now);
-    const occupied = [...this.tickets.values()].filter((ticket) => ticket.status === 'admitted').length + this.metrics.entered;
-    const waiting = [...this.tickets.values()].filter((ticket) => ticket.status === 'waiting').length;
+    const occupied = this.metrics.admitted + this.metrics.entered;
+    const waiting = this.metrics.waiting;
     if (values.capacity !== undefined && values.capacity < occupied) {
       throw new CapacityConflictError(values.capacity, occupied);
     }
@@ -133,9 +157,11 @@ export class MemoryStore {
 
   async reset() {
     this.tickets.clear();
+    this.activeTicketIds.clear();
+    this.terminalTicketIds.clear();
     this.clientTickets.clear();
     this.sequence = 1;
-    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, waiting: 0, rejectedFull: 0, rejectedClosed: 0, expired: 0, cancelled: 0, entered: 0 };
+    this.metrics = { requests: 0, errors: 0, latencyTotalMs: 0, total: 0, waiting: 0, admitted: 0, rejectedFull: 0, rejectedClosed: 0, expired: 0, cancelled: 0, entered: 0 };
     this.lastTerminalCleanupAt = 0;
     this.admissionWindow = -1;
     this.admittedThisSecond = 0;
@@ -163,6 +189,7 @@ export class MemoryStore {
     }
     this.admittedThisSecond += admittedNow.length;
     this.metrics.waiting -= admittedNow.length;
+    this.metrics.admitted += admittedNow.length;
   }
 
   async getState(now) {
@@ -193,12 +220,13 @@ export class MemoryStore {
   }
 
   queueSnapshot() {
-    let admitted = 0;
+    const admitted = this.metrics.admitted;
     const waiting = [];
-    // Map conserva el orden FIFO en que se insertan los turnos.
-    for (const ticket of this.tickets.values()) {
+    // El conjunto mantiene el orden FIFO y excluye tickets terminales.
+    for (const id of this.activeTicketIds) {
+      const ticket = this.tickets.get(id);
+      if (!ticket) continue;
       if (ticket.status === 'waiting') waiting.push(ticket);
-      else if (ticket.status === 'admitted') admitted += 1;
     }
     return { admitted, waiting };
   }
@@ -213,8 +241,10 @@ export class MemoryStore {
     let position = null;
     if (ticket.status === 'waiting') {
       position = 0;
-      // Map mantiene el orden FIFO, por lo que no hace falta recorrer los turnos posteriores.
-      for (const candidate of this.tickets.values()) {
+      // El conjunto mantiene el orden FIFO entre turnos activos.
+      for (const id of this.activeTicketIds) {
+        const candidate = this.tickets.get(id);
+        if (!candidate) continue;
         if (candidate.status === 'waiting') position += 1;
         if (candidate.id === ticket.id) break;
       }

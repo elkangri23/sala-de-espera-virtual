@@ -80,7 +80,7 @@ Para levantar la API tradicional y Redis persistente con un único comando, usa:
 docker compose up --build
 ```
 
-La interfaz queda en <http://localhost:3000>. Detén los contenedores con `docker compose down`; el volumen `redis-data` conserva la cola entre reinicios.
+La interfaz queda en <http://localhost:3000>. El contenedor de la API se ejecuta como usuario `node`, con raíz de solo lectura, sin capacidades Linux y sin elevación de privilegios; Redis conserva los datos en su volumen. Detén los contenedores con `docker compose down`; la API dispone de hasta 40 segundos para cerrar las solicitudes y terminar las admisiones en curso antes de que Docker la fuerce a detenerse. El volumen `redis-data` conserva la cola entre reinicios.
 
 Para observar dos procesos Node conectados a la misma cola Redis, deja Compose activo y abre otra terminal:
 
@@ -207,6 +207,8 @@ El contrato OpenAPI 3.1 de las rutas, parámetros, respuestas, errores y modelos
 
 Las rutas conocidas responden HTTP 405 si se usan con un método no admitido e incluyen el encabezado `Allow` con los métodos disponibles. Node.js y Cloudflare Worker comparten la misma tabla de rutas para mantener ese comportamiento alineado.
 
+Los recursos estáticos admiten `GET` y `HEAD`; cualquier otro método responde HTTP 405 con `Allow: GET, HEAD` en ambas arquitecturas. Node añade `ETag` y `Last-Modified` para que las peticiones condicionales reciban HTTP 304 cuando el archivo no ha cambiado. En Node, las cabeceras deben completarse en 10 segundos y la petición completa en 30 segundos; si vence el límite, el servidor cierra la conexión con HTTP 408.
+
 `WAITING_TIMEOUT_SECONDS` configura la caducidad por inactividad en Node.js, Docker Compose y Wrangler (900 segundos por defecto, de 60 a 86400). Las consultas de `GET /api/tickets/:id` renuevan el turno; los turnos inactivos se marcan como caducados y cuentan en `queue_expired_tickets_total`. La interfaz distingue esta caducidad de la de un permiso de admisión y muestra el total de caducados en el panel. `queue_join_rejected_full_total` y `queue_join_rejected_closed_total` cuentan las solicitudes nuevas rechazadas por saturación y por cierre de cola; `queue_waiting_timeout_seconds` expone el límite de inactividad y `queue_oldest_wait_seconds` el tiempo acumulado del turno más antiguo.
 
 La API y los recursos estáticos incluyen una política CSP que limita scripts, estilos, fuentes y conexiones; también prohíben el framing, el sniffing de tipos MIME y el acceso del navegador a cámara, micrófono y geolocalización.
@@ -218,8 +220,8 @@ El panel muestra cuántas solicitudes nuevas se rechazaron porque la cola estaba
 Las rutas de turno reciben UUID. Los IDs mal formados responden HTTP 400 antes de consultar el almacenamiento; un UUID válido sin turno correspondiente responde HTTP 404.
 
 - `GET /api/state`: configuración y métricas de la simulación, incluida la antigüedad del turno más antiguo en segundos.
-- `GET /api/metrics`: métricas agregadas en formato Prometheus 0.0.4 para scraping; admite el mismo parámetro `?event=...` que el resto de rutas.
-- `POST /api/join` con `{"clientId":"identificador-estable"}`: crea o recupera el turno del visitante; devuelve HTTP 409 si la cola está cerrada y HTTP 429 si alcanzó el máximo de espera. Quien ya tiene turno activo puede recuperarlo aunque la cola esté cerrada o llena.
+- `GET /api/metrics`: métricas agregadas en formato Prometheus 0.0.4 para scraping; admite el mismo parámetro `?event=...` que el resto de rutas. Las consultas de métricas y salud se excluyen de los contadores de solicitudes, errores y latencia para no alterar las cifras observadas.
+- `POST /api/join` con `{"clientId":"550e8400-e29b-41d4-a716-446655440000"}`: crea o recupera el turno del visitante; `clientId` debe ser un UUID v4 generado aleatoriamente y mantenerse privado porque permite recuperar el turno. Devuelve HTTP 409 si la cola está cerrada y HTTP 429 si alcanzó el máximo de espera. Quien ya tiene turno activo puede recuperarlo aunque la cola esté cerrada o llena.
 - `GET /api/tickets/:id`: consulta posición y estado. El resumen público de `/api/state` muestra posición y hora de entrada, pero no revela IDs de turnos.
 - `DELETE /api/tickets/:id`: cancela un turno que sigue esperando; repetir la petición devuelve el estado cancelado y un turno caducado devuelve su estado terminal. Los turnos admitidos o ya consumidos no se cancelan.
 - `POST /api/tickets/:id/enter`: consume el permiso de admisión; la operación es idempotente y repetirla devuelve el turno `entered` sin volver a contar el consumo.
@@ -228,6 +230,8 @@ Las rutas de turno reciben UUID. Los IDs mal formados responden HTTP 400 antes d
 - `GET /api/health`: disponibilidad del almacenamiento y nombre del backend activo.
 
 `GET /api/health` también informa qué almacenamiento está activo (`memory`, `redis` o `cloudflare-durable-objects`).
+
+La comprobación de salud ignora `?event` y usa la actividad predeterminada. Así, las sondas no crean instancias adicionales en modo `memory` o Redis.
 
 El límite de admisiones se aplica por ventana de segundo de reloj y por actividad en los tres almacenamientos; la implementación en memoria mantiene el mismo contador que Redis y Durable Objects.
 

@@ -1,0 +1,1427 @@
+{
+  "schemaVersion": 1,
+  "status": "complete",
+  "startedAt": "2026-12-12T11:50:49.522Z",
+  "generatedAt": "2026-12-12T11:52:05.253Z",
+  "durationSeconds": 75.73,
+  "runner": {
+    "nodeVersion": "v24.22.1",
+    "platform": "win32",
+    "architecture": "x64",
+    "availableParallelismEstimate": 8
+  },
+  "scenario": {
+    "traditionalUrl": "http://localhost:3000",
+    "edgeUrl": "http://localhost:8787",
+    "virtualUsers": 1000,
+    "concurrency": 100,
+    "statusPollsPerUser": 2,
+    "pauseBetweenPollsMs": 100,
+    "requestTimeoutMs": 10000,
+    "progress": true,
+    "allowFull": false,
+    "allowClosed": false,
+    "enterAdmitted": false,
+    "retryEnter": false,
+    "maxWaitSeconds": 120,
+    "repetitions": 1,
+    "eventPrefix": "cierre-1000",
+    "order": "alternado; cada repetición usa un evento aislado"
+  },
+  "comparison": {
+    "requestsPerSecond": {
+      "traditional": 908.7,
+      "edge": 56.6,
+      "changePercent": -93.8
+    },
+    "averageLatencyMs": {
+      "traditional": 99,
+      "edge": 1719,
+      "changePercent": 1636.4
+    },
+    "p95LatencyMs": {
+      "traditional": 190,
+      "edge": 2938,
+      "changePercent": 1446.3
+    },
+    "averageAdmissionWaitMs": {
+      "traditional": 1970,
+      "edge": 20160,
+      "changePercent": 923.4
+    },
+    "p50AdmissionWaitMs": {
+      "traditional": 1966,
+      "edge": 7865,
+      "changePercent": 300.1
+    },
+    "p95AdmissionWaitMs": {
+      "traditional": 2965,
+      "edge": 38962,
+      "changePercent": 1214.1
+    },
+    "admissionWaitSamples": {
+      "traditional": 6,
+      "edge": 20
+    },
+    "admissionWaitLimitPassed": {
+      "traditional": true,
+      "edge": true
+    },
+    "failedRequests": {
+      "traditional": 0,
+      "edge": 0
+    },
+    "non2xxResponses": {
+      "traditional": 0,
+      "edge": 0
+    },
+    "timedOutRequests": {
+      "traditional": 0,
+      "edge": 0
+    },
+    "queueLimitRejections": {
+      "traditional": 0,
+      "edge": 0
+    },
+    "memoryEventLimitResponses": {
+      "traditional": 0,
+      "edge": 0
+    },
+    "closedQueueRejections": {
+      "traditional": 0,
+      "edge": 0
+    },
+    "idempotencyPassed": {
+      "traditional": true,
+      "edge": true
+    },
+    "capacityInvariantPassed": {
+      "traditional": true,
+      "edge": true
+    },
+    "waitingLimitInvariantPassed": {
+      "traditional": true,
+      "edge": true
+    },
+    "observedAdmissionRateSampled": {
+      "traditional": true,
+      "edge": true
+    },
+    "observedAdmissionRatePassed": {
+      "traditional": true,
+      "edge": true
+    },
+    "queueOrderPassed": {
+      "traditional": true,
+      "edge": true
+    },
+    "admittedTicketEntriesAttempted": {
+      "traditional": 0,
+      "edge": 0
+    },
+    "admittedTicketEntriesPassed": {
+      "traditional": 0,
+      "edge": 0
+    },
+    "admittedTicketEntryCheckPassed": {
+      "traditional": true,
+      "edge": true
+    },
+    "admittedTicketEntryRetriesAttempted": {
+      "traditional": 0,
+      "edge": 0
+    },
+    "admittedTicketEntryRetriesPassed": {
+      "traditional": 0,
+      "edge": 0
+    },
+    "admittedTicketEntryRetryCheckPassed": {
+      "traditional": true,
+      "edge": true
+    }
+  },
+  "pairedComparison": {
+    "requestsPerSecond": {
+      "samples": 1,
+      "medianDelta": -852.1,
+      "range": {
+        "min": -852.1,
+        "max": -852.1
+      }
+    },
+    "averageLatencyMs": {
+      "samples": 1,
+      "medianDelta": 1620,
+      "range": {
+        "min": 1620,
+        "max": 1620
+      }
+    },
+    "p95LatencyMs": {
+      "samples": 1,
+      "medianDelta": 2748,
+      "range": {
+        "min": 2748,
+        "max": 2748
+      }
+    },
+    "averageAdmissionWaitMs": {
+      "samples": 1,
+      "medianDelta": 18190,
+      "range": {
+        "min": 18190,
+        "max": 18190
+      }
+    },
+    "p50AdmissionWaitMs": {
+      "samples": 1,
+      "medianDelta": 5899,
+      "range": {
+        "min": 5899,
+        "max": 5899
+      }
+    },
+    "p95AdmissionWaitMs": {
+      "samples": 1,
+      "medianDelta": 35997,
+      "range": {
+        "min": 35997,
+        "max": 35997
+      }
+    }
+  },
+  "runs": [
+    {
+      "repetition": 1,
+      "eventId": "cierre-1000-r1",
+      "order": [
+        "traditional",
+        "edge"
+      ],
+      "traditional": {
+        "schemaVersion": 1,
+        "generatedAt": "2026-12-12T11:50:54.157Z",
+        "status": "complete",
+        "runner": {
+          "nodeVersion": "v24.22.1",
+          "platform": "win32",
+          "architecture": "x64",
+          "availableParallelismEstimate": 8
+        },
+        "scenario": {
+          "url": "http://localhost:3000",
+          "eventId": "cierre-1000-r1",
+          "virtualUsers": 1000,
+          "concurrency": 100,
+          "statusPollsPerUser": 2,
+          "pauseBetweenPollsMs": 100,
+          "allowFull": false,
+          "allowClosed": false,
+          "maxWaitSeconds": 120,
+          "enterAdmitted": false,
+          "retryEnter": false,
+          "startedAt": "2026-12-12T11:50:49.752Z",
+          "durationSeconds": 4.4,
+          "requestTimeoutMs": 10000
+        },
+        "requests": {
+          "total": 4002,
+          "successful": 4002,
+          "failed": 0,
+          "non2xx": 0,
+          "timedOut": 0,
+          "rejectedAtQueueLimit": 0,
+          "memoryEventLimitResponses": 0,
+          "rejectedAtQueueClosed": 0,
+          "requestsPerSecond": 908.7,
+          "latencyMs": {
+            "average": 99,
+            "p50": 78,
+            "p95": 190,
+            "max": 553
+          },
+          "byOperation": {
+            "GET /api/state": {
+              "total": 2,
+              "successful": 2,
+              "timedOut": 0,
+              "averageLatencyMs": 98,
+              "p95LatencyMs": 190
+            },
+            "POST /api/join": {
+              "total": 2000,
+              "successful": 2000,
+              "timedOut": 0,
+              "averageLatencyMs": 129,
+              "p95LatencyMs": 374
+            },
+            "GET /api/tickets/:id": {
+              "total": 2000,
+              "successful": 2000,
+              "timedOut": 0,
+              "averageLatencyMs": 68,
+              "p95LatencyMs": 101
+            }
+          },
+          "byPhase": {
+            "state-before": {
+              "total": 1,
+              "successful": 1,
+              "unsuccessful": 0,
+              "non2xx": 0,
+              "timedOut": 0,
+              "averageLatencyMs": 190,
+              "p95LatencyMs": 190
+            },
+            "join": {
+              "total": 1000,
+              "successful": 1000,
+              "unsuccessful": 0,
+              "non2xx": 0,
+              "timedOut": 0,
+              "averageLatencyMs": 168,
+              "p95LatencyMs": 492
+            },
+            "idempotent-retry": {
+              "total": 1000,
+              "successful": 1000,
+              "unsuccessful": 0,
+              "non2xx": 0,
+              "timedOut": 0,
+              "averageLatencyMs": 90,
+              "p95LatencyMs": 122
+            },
+            "status-poll-1": {
+              "total": 1000,
+              "successful": 1000,
+              "unsuccessful": 0,
+              "non2xx": 0,
+              "timedOut": 0,
+              "averageLatencyMs": 68,
+              "p95LatencyMs": 108
+            },
+            "status-poll-2": {
+              "total": 1000,
+              "successful": 1000,
+              "unsuccessful": 0,
+              "non2xx": 0,
+              "timedOut": 0,
+              "averageLatencyMs": 68,
+              "p95LatencyMs": 97
+            },
+            "state-after": {
+              "total": 1,
+              "successful": 1,
+              "unsuccessful": 0,
+              "non2xx": 0,
+              "timedOut": 0,
+              "averageLatencyMs": 5,
+              "p95LatencyMs": 5
+            }
+          }
+        },
+        "admissionWaitMs": {
+          "sampled": 6,
+          "average": 1970,
+          "p50": 1966,
+          "p95": 2965,
+          "max": 2965
+        },
+        "checks": {
+          "joinsCreated": 1000,
+          "joinsRejectedAtQueueLimit": 0,
+          "joinsRejectedAtQueueClosed": 0,
+          "idempotentRetriesPassed": 1000,
+          "idempotencyPassed": true,
+          "capacityInvariantPassed": true,
+          "waitingLimitInvariantPassed": true,
+          "admissionRateCheckApplicable": true,
+          "observedAdmissionRateSampled": true,
+          "observedAdmissionRatePassed": true,
+          "admissionWaitLimitApplicable": true,
+          "admissionWaitLimitPassed": true,
+          "admittedTicketEntriesAttempted": 0,
+          "admittedTicketEntriesPassed": 0,
+          "admittedTicketEntryCheckApplicable": false,
+          "admittedTicketEntryCheckPassed": true,
+          "admittedTicketEntryRetriesAttempted": 0,
+          "admittedTicketEntryRetriesPassed": 0,
+          "admittedTicketEntryRetryCheckApplicable": false,
+          "admittedTicketEntryRetryCheckPassed": true,
+          "queueOrderSampled": 20,
+          "queueOrderPassed": true,
+          "visitorsObservedAsAdmitted": 6
+        },
+        "server": {
+          "before": {
+            "storage": "redis",
+            "config": {
+              "capacity": 10,
+              "admissionsPerSecond": 2,
+              "permitTtlSeconds": 30,
+              "maxWaitingTickets": 10000,
+              "waitingTimeoutSeconds": 900,
+              "paused": false,
+              "accepting": true
+            },
+            "metrics": {
+              "waiting": 0,
+              "oldestWaitingSeconds": 0,
+              "rejectedFull": 0,
+              "rejectedClosed": 0,
+              "admitted": 0,
+              "entered": 0,
+              "expired": 0,
+              "cancelled": 0,
+              "total": 0,
+              "occupied": 0,
+              "requests": 0,
+              "errors": 0,
+              "averageLatencyMs": 0
+            },
+            "queue": []
+          },
+          "after": {
+            "storage": "redis",
+            "config": {
+              "capacity": 10,
+              "admissionsPerSecond": 2,
+              "permitTtlSeconds": 30,
+              "maxWaitingTickets": 10000,
+              "waitingTimeoutSeconds": 900,
+              "paused": false,
+              "accepting": true
+            },
+            "metrics": {
+              "waiting": 994,
+              "oldestWaitingSeconds": 3,
+              "rejectedFull": 0,
+              "rejectedClosed": 0,
+              "admitted": 6,
+              "entered": 0,
+              "expired": 0,
+              "cancelled": 0,
+              "total": 1000,
+              "occupied": 6,
+              "requests": 4001,
+              "errors": 0,
+              "averageLatencyMs": 45
+            },
+            "queue": [
+              {
+                "position": 1,
+                "joinedAt": 1797076250296
+              },
+              {
+                "position": 2,
+                "joinedAt": 1797076250296
+              },
+              {
+                "position": 3,
+                "joinedAt": 1797076250298
+              },
+              {
+                "position": 4,
+                "joinedAt": 1797076250299
+              },
+              {
+                "position": 5,
+                "joinedAt": 1797076250300
+              },
+              {
+                "position": 6,
+                "joinedAt": 1797076250301
+              },
+              {
+                "position": 7,
+                "joinedAt": 1797076250302
+              },
+              {
+                "position": 8,
+                "joinedAt": 1797076250304
+              },
+              {
+                "position": 9,
+                "joinedAt": 1797076250305
+              },
+              {
+                "position": 10,
+                "joinedAt": 1797076250306
+              },
+              {
+                "position": 11,
+                "joinedAt": 1797076250307
+              },
+              {
+                "position": 12,
+                "joinedAt": 1797076250309
+              },
+              {
+                "position": 13,
+                "joinedAt": 1797076250310
+              },
+              {
+                "position": 14,
+                "joinedAt": 1797076250310
+              },
+              {
+                "position": 15,
+                "joinedAt": 1797076250311
+              },
+              {
+                "position": 16,
+                "joinedAt": 1797076250311
+              },
+              {
+                "position": 17,
+                "joinedAt": 1797076250312
+              },
+              {
+                "position": 18,
+                "joinedAt": 1797076250312
+              },
+              {
+                "position": 19,
+                "joinedAt": 1797076250313
+              },
+              {
+                "position": 20,
+                "joinedAt": 1797076250313
+              }
+            ]
+          }
+        },
+        "failures": [],
+        "failuresTruncated": false,
+        "failuresOmitted": 0,
+        "validation": {
+          "passed": true,
+          "failedChecks": []
+        }
+      },
+      "edge": {
+        "schemaVersion": 1,
+        "generatedAt": "2026-12-12T11:52:05.147Z",
+        "status": "complete",
+        "runner": {
+          "nodeVersion": "v24.22.1",
+          "platform": "win32",
+          "architecture": "x64",
+          "availableParallelismEstimate": 8
+        },
+        "scenario": {
+          "url": "http://localhost:8787",
+          "eventId": "cierre-1000-r1",
+          "virtualUsers": 1000,
+          "concurrency": 100,
+          "statusPollsPerUser": 2,
+          "pauseBetweenPollsMs": 100,
+          "allowFull": false,
+          "allowClosed": false,
+          "maxWaitSeconds": 120,
+          "enterAdmitted": false,
+          "retryEnter": false,
+          "startedAt": "2026-12-12T11:50:54.447Z",
+          "durationSeconds": 70.7,
+          "requestTimeoutMs": 10000
+        },
+        "requests": {
+          "total": 4002,
+          "successful": 4002,
+          "failed": 0,
+          "non2xx": 0,
+          "timedOut": 0,
+          "rejectedAtQueueLimit": 0,
+          "memoryEventLimitResponses": 0,
+          "rejectedAtQueueClosed": 0,
+          "requestsPerSecond": 56.6,
+          "latencyMs": {
+            "average": 1719,
+            "p50": 1611,
+            "p95": 2938,
+            "max": 5838
+          },
+          "byOperation": {
+            "GET /api/state": {
+              "total": 2,
+              "successful": 2,
+              "timedOut": 0,
+              "averageLatencyMs": 134,
+              "p95LatencyMs": 224
+            },
+            "POST /api/join": {
+              "total": 2000,
+              "successful": 2000,
+              "timedOut": 0,
+              "averageLatencyMs": 1250,
+              "p95LatencyMs": 2092
+            },
+            "GET /api/tickets/:id": {
+              "total": 2000,
+              "successful": 2000,
+              "timedOut": 0,
+              "averageLatencyMs": 2189,
+              "p95LatencyMs": 4051
+            }
+          },
+          "byPhase": {
+            "state-before": {
+              "total": 1,
+              "successful": 1,
+              "unsuccessful": 0,
+              "non2xx": 0,
+              "timedOut": 0,
+              "averageLatencyMs": 224,
+              "p95LatencyMs": 224
+            },
+            "join": {
+              "total": 1000,
+              "successful": 1000,
+              "unsuccessful": 0,
+              "non2xx": 0,
+              "timedOut": 0,
+              "averageLatencyMs": 1101,
+              "p95LatencyMs": 1787
+            },
+            "idempotent-retry": {
+              "total": 1000,
+              "successful": 1000,
+              "unsuccessful": 0,
+              "non2xx": 0,
+              "timedOut": 0,
+              "averageLatencyMs": 1398,
+              "p95LatencyMs": 2172
+            },
+            "status-poll-1": {
+              "total": 1000,
+              "successful": 1000,
+              "unsuccessful": 0,
+              "non2xx": 0,
+              "timedOut": 0,
+              "averageLatencyMs": 1573,
+              "p95LatencyMs": 1980
+            },
+            "status-poll-2": {
+              "total": 1000,
+              "successful": 1000,
+              "unsuccessful": 0,
+              "non2xx": 0,
+              "timedOut": 0,
+              "averageLatencyMs": 2806,
+              "p95LatencyMs": 4856
+            },
+            "state-after": {
+              "total": 1,
+              "successful": 1,
+              "unsuccessful": 0,
+              "non2xx": 0,
+              "timedOut": 0,
+              "averageLatencyMs": 44,
+              "p95LatencyMs": 44
+            }
+          }
+        },
+        "admissionWaitMs": {
+          "sampled": 20,
+          "average": 20160,
+          "p50": 7865,
+          "p95": 38962,
+          "max": 38965
+        },
+        "checks": {
+          "joinsCreated": 1000,
+          "joinsRejectedAtQueueLimit": 0,
+          "joinsRejectedAtQueueClosed": 0,
+          "idempotentRetriesPassed": 1000,
+          "idempotencyPassed": true,
+          "capacityInvariantPassed": true,
+          "waitingLimitInvariantPassed": true,
+          "admissionRateCheckApplicable": true,
+          "observedAdmissionRateSampled": true,
+          "observedAdmissionRatePassed": true,
+          "admissionWaitLimitApplicable": true,
+          "admissionWaitLimitPassed": true,
+          "admittedTicketEntriesAttempted": 0,
+          "admittedTicketEntriesPassed": 0,
+          "admittedTicketEntryCheckApplicable": false,
+          "admittedTicketEntryCheckPassed": true,
+          "admittedTicketEntryRetriesAttempted": 0,
+          "admittedTicketEntryRetriesPassed": 0,
+          "admittedTicketEntryRetryCheckApplicable": false,
+          "admittedTicketEntryRetryCheckPassed": true,
+          "queueOrderSampled": 20,
+          "queueOrderPassed": true,
+          "visitorsObservedAsAdmitted": 20
+        },
+        "server": {
+          "before": {
+            "storage": "cloudflare-durable-objects",
+            "config": {
+              "capacity": 10,
+              "admissionsPerSecond": 2,
+              "permitTtlSeconds": 30,
+              "maxWaitingTickets": 10000,
+              "waitingTimeoutSeconds": 900,
+              "paused": false,
+              "accepting": true
+            },
+            "metrics": {
+              "waiting": 0,
+              "oldestWaitingSeconds": 0,
+              "rejectedFull": 0,
+              "rejectedClosed": 0,
+              "admitted": 0,
+              "entered": 0,
+              "expired": 0,
+              "cancelled": 0,
+              "total": 0,
+              "occupied": 0,
+              "requests": 0,
+              "errors": 0,
+              "averageLatencyMs": 0
+            },
+            "queue": []
+          },
+          "after": {
+            "storage": "cloudflare-durable-objects",
+            "config": {
+              "capacity": 10,
+              "admissionsPerSecond": 2,
+              "permitTtlSeconds": 30,
+              "maxWaitingTickets": 10000,
+              "waitingTimeoutSeconds": 900,
+              "paused": false,
+              "accepting": true
+            },
+            "metrics": {
+              "waiting": 974,
+              "oldestWaitingSeconds": 69,
+              "rejectedFull": 0,
+              "rejectedClosed": 0,
+              "admitted": 6,
+              "entered": 0,
+              "expired": 20,
+              "cancelled": 0,
+              "total": 1000,
+              "occupied": 6,
+              "requests": 4001,
+              "errors": 0,
+              "averageLatencyMs": 1
+            },
+            "queue": [
+              {
+                "position": 1,
+                "joinedAt": 1797076255388
+              },
+              {
+                "position": 2,
+                "joinedAt": 1797076255391
+              },
+              {
+                "position": 3,
+                "joinedAt": 1797076255394
+              },
+              {
+                "position": 4,
+                "joinedAt": 1797076255397
+              },
+              {
+                "position": 5,
+                "joinedAt": 1797076255401
+              },
+              {
+                "position": 6,
+                "joinedAt": 1797076255404
+              },
+              {
+                "position": 7,
+                "joinedAt": 1797076255407
+              },
+              {
+                "position": 8,
+                "joinedAt": 1797076255410
+              },
+              {
+                "position": 9,
+                "joinedAt": 1797076255413
+              },
+              {
+                "position": 10,
+                "joinedAt": 1797076255416
+              },
+              {
+                "position": 11,
+                "joinedAt": 1797076255420
+              },
+              {
+                "position": 12,
+                "joinedAt": 1797076255423
+              },
+              {
+                "position": 13,
+                "joinedAt": 1797076255425
+              },
+              {
+                "position": 14,
+                "joinedAt": 1797076255429
+              },
+              {
+                "position": 15,
+                "joinedAt": 1797076255433
+              },
+              {
+                "position": 16,
+                "joinedAt": 1797076255436
+              },
+              {
+                "position": 17,
+                "joinedAt": 1797076255439
+              },
+              {
+                "position": 18,
+                "joinedAt": 1797076255442
+              },
+              {
+                "position": 19,
+                "joinedAt": 1797076255445
+              },
+              {
+                "position": 20,
+                "joinedAt": 1797076255448
+              }
+            ]
+          }
+        },
+        "failures": [],
+        "failuresTruncated": false,
+        "failuresOmitted": 0,
+        "validation": {
+          "passed": true,
+          "failedChecks": []
+        }
+      }
+    }
+  ],
+  "traditional": {
+    "scenario": {
+      "repetitions": 1,
+      "eventIds": [
+        "cierre-1000-r1"
+      ]
+    },
+    "requests": {
+      "total": 4002,
+      "successful": 4002,
+      "failed": 0,
+      "non2xx": 0,
+      "timedOut": 0,
+      "rejectedAtQueueLimit": 0,
+      "memoryEventLimitResponses": 0,
+      "rejectedAtQueueClosed": 0,
+      "requestsPerSecond": 908.7,
+      "requestsPerSecondRange": {
+        "min": 908.7,
+        "max": 908.7
+      },
+      "latencyMs": {
+        "average": 99,
+        "averageRange": {
+          "min": 99,
+          "max": 99
+        },
+        "p50": 78,
+        "p50Range": {
+          "min": 78,
+          "max": 78
+        },
+        "p95": 190,
+        "p95Range": {
+          "min": 190,
+          "max": 190
+        },
+        "max": 553
+      },
+      "byOperation": {
+        "GET /api/state": {
+          "total": 2,
+          "successful": 2,
+          "timedOut": 0,
+          "averageLatencyMs": 98,
+          "p95LatencyMs": 190
+        },
+        "POST /api/join": {
+          "total": 2000,
+          "successful": 2000,
+          "timedOut": 0,
+          "averageLatencyMs": 129,
+          "p95LatencyMs": 374
+        },
+        "GET /api/tickets/:id": {
+          "total": 2000,
+          "successful": 2000,
+          "timedOut": 0,
+          "averageLatencyMs": 68,
+          "p95LatencyMs": 101
+        }
+      },
+      "byPhase": {
+        "state-before": {
+          "total": 1,
+          "successful": 1,
+          "unsuccessful": 0,
+          "non2xx": 0,
+          "timedOut": 0,
+          "averageLatencyMs": 190,
+          "p95LatencyMs": 190
+        },
+        "join": {
+          "total": 1000,
+          "successful": 1000,
+          "unsuccessful": 0,
+          "non2xx": 0,
+          "timedOut": 0,
+          "averageLatencyMs": 168,
+          "p95LatencyMs": 492
+        },
+        "idempotent-retry": {
+          "total": 1000,
+          "successful": 1000,
+          "unsuccessful": 0,
+          "non2xx": 0,
+          "timedOut": 0,
+          "averageLatencyMs": 90,
+          "p95LatencyMs": 122
+        },
+        "status-poll-1": {
+          "total": 1000,
+          "successful": 1000,
+          "unsuccessful": 0,
+          "non2xx": 0,
+          "timedOut": 0,
+          "averageLatencyMs": 68,
+          "p95LatencyMs": 108
+        },
+        "status-poll-2": {
+          "total": 1000,
+          "successful": 1000,
+          "unsuccessful": 0,
+          "non2xx": 0,
+          "timedOut": 0,
+          "averageLatencyMs": 68,
+          "p95LatencyMs": 97
+        },
+        "state-after": {
+          "total": 1,
+          "successful": 1,
+          "unsuccessful": 0,
+          "non2xx": 0,
+          "timedOut": 0,
+          "averageLatencyMs": 5,
+          "p95LatencyMs": 5
+        }
+      }
+    },
+    "admissionWaitMs": {
+      "sampled": 6,
+      "average": 1970,
+      "averageRange": {
+        "min": 1970,
+        "max": 1970
+      },
+      "p50": 1966,
+      "p50Range": {
+        "min": 1966,
+        "max": 1966
+      },
+      "p95": 2965,
+      "p95Range": {
+        "min": 2965,
+        "max": 2965
+      },
+      "max": 2965
+    },
+    "checks": {
+      "joinsCreated": 1000,
+      "idempotentRetriesPassed": 1000,
+      "joinsRejectedAtQueueClosed": 0,
+      "idempotencyPassed": true,
+      "capacityInvariantPassed": true,
+      "waitingLimitInvariantPassed": true,
+      "admissionRateCheckApplicable": true,
+      "observedAdmissionRateSampled": true,
+      "observedAdmissionRatePassed": true,
+      "admissionWaitLimitApplicable": true,
+      "admissionWaitLimitPassed": true,
+      "queueOrderSampled": 20,
+      "queueOrderPassed": true,
+      "visitorsObservedAsAdmitted": 6,
+      "admittedTicketEntriesAttempted": 0,
+      "admittedTicketEntriesPassed": 0,
+      "admittedTicketEntryCheckApplicable": false,
+      "admittedTicketEntryCheckPassed": true,
+      "admittedTicketEntryRetriesAttempted": 0,
+      "admittedTicketEntryRetriesPassed": 0,
+      "admittedTicketEntryRetryCheckApplicable": false,
+      "admittedTicketEntryRetryCheckPassed": true
+    },
+    "validation": {
+      "passed": true,
+      "failedChecks": []
+    },
+    "failuresTruncated": false,
+    "truncatedFailureRuns": [],
+    "serverByRun": [
+      {
+        "before": {
+          "storage": "redis",
+          "config": {
+            "capacity": 10,
+            "admissionsPerSecond": 2,
+            "permitTtlSeconds": 30,
+            "maxWaitingTickets": 10000,
+            "waitingTimeoutSeconds": 900,
+            "paused": false,
+            "accepting": true
+          },
+          "metrics": {
+            "waiting": 0,
+            "oldestWaitingSeconds": 0,
+            "rejectedFull": 0,
+            "rejectedClosed": 0,
+            "admitted": 0,
+            "entered": 0,
+            "expired": 0,
+            "cancelled": 0,
+            "total": 0,
+            "occupied": 0,
+            "requests": 0,
+            "errors": 0,
+            "averageLatencyMs": 0
+          },
+          "queue": []
+        },
+        "after": {
+          "storage": "redis",
+          "config": {
+            "capacity": 10,
+            "admissionsPerSecond": 2,
+            "permitTtlSeconds": 30,
+            "maxWaitingTickets": 10000,
+            "waitingTimeoutSeconds": 900,
+            "paused": false,
+            "accepting": true
+          },
+          "metrics": {
+            "waiting": 994,
+            "oldestWaitingSeconds": 3,
+            "rejectedFull": 0,
+            "rejectedClosed": 0,
+            "admitted": 6,
+            "entered": 0,
+            "expired": 0,
+            "cancelled": 0,
+            "total": 1000,
+            "occupied": 6,
+            "requests": 4001,
+            "errors": 0,
+            "averageLatencyMs": 45
+          },
+          "queue": [
+            {
+              "position": 1,
+              "joinedAt": 1797076250296
+            },
+            {
+              "position": 2,
+              "joinedAt": 1797076250296
+            },
+            {
+              "position": 3,
+              "joinedAt": 1797076250298
+            },
+            {
+              "position": 4,
+              "joinedAt": 1797076250299
+            },
+            {
+              "position": 5,
+              "joinedAt": 1797076250300
+            },
+            {
+              "position": 6,
+              "joinedAt": 1797076250301
+            },
+            {
+              "position": 7,
+              "joinedAt": 1797076250302
+            },
+            {
+              "position": 8,
+              "joinedAt": 1797076250304
+            },
+            {
+              "position": 9,
+              "joinedAt": 1797076250305
+            },
+            {
+              "position": 10,
+              "joinedAt": 1797076250306
+            },
+            {
+              "position": 11,
+              "joinedAt": 1797076250307
+            },
+            {
+              "position": 12,
+              "joinedAt": 1797076250309
+            },
+            {
+              "position": 13,
+              "joinedAt": 1797076250310
+            },
+            {
+              "position": 14,
+              "joinedAt": 1797076250310
+            },
+            {
+              "position": 15,
+              "joinedAt": 1797076250311
+            },
+            {
+              "position": 16,
+              "joinedAt": 1797076250311
+            },
+            {
+              "position": 17,
+              "joinedAt": 1797076250312
+            },
+            {
+              "position": 18,
+              "joinedAt": 1797076250312
+            },
+            {
+              "position": 19,
+              "joinedAt": 1797076250313
+            },
+            {
+              "position": 20,
+              "joinedAt": 1797076250313
+            }
+          ]
+        }
+      }
+    ],
+    "failures": []
+  },
+  "edge": {
+    "scenario": {
+      "repetitions": 1,
+      "eventIds": [
+        "cierre-1000-r1"
+      ]
+    },
+    "requests": {
+      "total": 4002,
+      "successful": 4002,
+      "failed": 0,
+      "non2xx": 0,
+      "timedOut": 0,
+      "rejectedAtQueueLimit": 0,
+      "memoryEventLimitResponses": 0,
+      "rejectedAtQueueClosed": 0,
+      "requestsPerSecond": 56.6,
+      "requestsPerSecondRange": {
+        "min": 56.6,
+        "max": 56.6
+      },
+      "latencyMs": {
+        "average": 1719,
+        "averageRange": {
+          "min": 1719,
+          "max": 1719
+        },
+        "p50": 1611,
+        "p50Range": {
+          "min": 1611,
+          "max": 1611
+        },
+        "p95": 2938,
+        "p95Range": {
+          "min": 2938,
+          "max": 2938
+        },
+        "max": 5838
+      },
+      "byOperation": {
+        "GET /api/state": {
+          "total": 2,
+          "successful": 2,
+          "timedOut": 0,
+          "averageLatencyMs": 134,
+          "p95LatencyMs": 224
+        },
+        "POST /api/join": {
+          "total": 2000,
+          "successful": 2000,
+          "timedOut": 0,
+          "averageLatencyMs": 1250,
+          "p95LatencyMs": 2092
+        },
+        "GET /api/tickets/:id": {
+          "total": 2000,
+          "successful": 2000,
+          "timedOut": 0,
+          "averageLatencyMs": 2189,
+          "p95LatencyMs": 4051
+        }
+      },
+      "byPhase": {
+        "state-before": {
+          "total": 1,
+          "successful": 1,
+          "unsuccessful": 0,
+          "non2xx": 0,
+          "timedOut": 0,
+          "averageLatencyMs": 224,
+          "p95LatencyMs": 224
+        },
+        "join": {
+          "total": 1000,
+          "successful": 1000,
+          "unsuccessful": 0,
+          "non2xx": 0,
+          "timedOut": 0,
+          "averageLatencyMs": 1101,
+          "p95LatencyMs": 1787
+        },
+        "idempotent-retry": {
+          "total": 1000,
+          "successful": 1000,
+          "unsuccessful": 0,
+          "non2xx": 0,
+          "timedOut": 0,
+          "averageLatencyMs": 1398,
+          "p95LatencyMs": 2172
+        },
+        "status-poll-1": {
+          "total": 1000,
+          "successful": 1000,
+          "unsuccessful": 0,
+          "non2xx": 0,
+          "timedOut": 0,
+          "averageLatencyMs": 1573,
+          "p95LatencyMs": 1980
+        },
+        "status-poll-2": {
+          "total": 1000,
+          "successful": 1000,
+          "unsuccessful": 0,
+          "non2xx": 0,
+          "timedOut": 0,
+          "averageLatencyMs": 2806,
+          "p95LatencyMs": 4856
+        },
+        "state-after": {
+          "total": 1,
+          "successful": 1,
+          "unsuccessful": 0,
+          "non2xx": 0,
+          "timedOut": 0,
+          "averageLatencyMs": 44,
+          "p95LatencyMs": 44
+        }
+      }
+    },
+    "admissionWaitMs": {
+      "sampled": 20,
+      "average": 20160,
+      "averageRange": {
+        "min": 20160,
+        "max": 20160
+      },
+      "p50": 7865,
+      "p50Range": {
+        "min": 7865,
+        "max": 7865
+      },
+      "p95": 38962,
+      "p95Range": {
+        "min": 38962,
+        "max": 38962
+      },
+      "max": 38965
+    },
+    "checks": {
+      "joinsCreated": 1000,
+      "idempotentRetriesPassed": 1000,
+      "joinsRejectedAtQueueClosed": 0,
+      "idempotencyPassed": true,
+      "capacityInvariantPassed": true,
+      "waitingLimitInvariantPassed": true,
+      "admissionRateCheckApplicable": true,
+      "observedAdmissionRateSampled": true,
+      "observedAdmissionRatePassed": true,
+      "admissionWaitLimitApplicable": true,
+      "admissionWaitLimitPassed": true,
+      "queueOrderSampled": 20,
+      "queueOrderPassed": true,
+      "visitorsObservedAsAdmitted": 20,
+      "admittedTicketEntriesAttempted": 0,
+      "admittedTicketEntriesPassed": 0,
+      "admittedTicketEntryCheckApplicable": false,
+      "admittedTicketEntryCheckPassed": true,
+      "admittedTicketEntryRetriesAttempted": 0,
+      "admittedTicketEntryRetriesPassed": 0,
+      "admittedTicketEntryRetryCheckApplicable": false,
+      "admittedTicketEntryRetryCheckPassed": true
+    },
+    "validation": {
+      "passed": true,
+      "failedChecks": []
+    },
+    "failuresTruncated": false,
+    "truncatedFailureRuns": [],
+    "serverByRun": [
+      {
+        "before": {
+          "storage": "cloudflare-durable-objects",
+          "config": {
+            "capacity": 10,
+            "admissionsPerSecond": 2,
+            "permitTtlSeconds": 30,
+            "maxWaitingTickets": 10000,
+            "waitingTimeoutSeconds": 900,
+            "paused": false,
+            "accepting": true
+          },
+          "metrics": {
+            "waiting": 0,
+            "oldestWaitingSeconds": 0,
+            "rejectedFull": 0,
+            "rejectedClosed": 0,
+            "admitted": 0,
+            "entered": 0,
+            "expired": 0,
+            "cancelled": 0,
+            "total": 0,
+            "occupied": 0,
+            "requests": 0,
+            "errors": 0,
+            "averageLatencyMs": 0
+          },
+          "queue": []
+        },
+        "after": {
+          "storage": "cloudflare-durable-objects",
+          "config": {
+            "capacity": 10,
+            "admissionsPerSecond": 2,
+            "permitTtlSeconds": 30,
+            "maxWaitingTickets": 10000,
+            "waitingTimeoutSeconds": 900,
+            "paused": false,
+            "accepting": true
+          },
+          "metrics": {
+            "waiting": 974,
+            "oldestWaitingSeconds": 69,
+            "rejectedFull": 0,
+            "rejectedClosed": 0,
+            "admitted": 6,
+            "entered": 0,
+            "expired": 20,
+            "cancelled": 0,
+            "total": 1000,
+            "occupied": 6,
+            "requests": 4001,
+            "errors": 0,
+            "averageLatencyMs": 1
+          },
+          "queue": [
+            {
+              "position": 1,
+              "joinedAt": 1797076255388
+            },
+            {
+              "position": 2,
+              "joinedAt": 1797076255391
+            },
+            {
+              "position": 3,
+              "joinedAt": 1797076255394
+            },
+            {
+              "position": 4,
+              "joinedAt": 1797076255397
+            },
+            {
+              "position": 5,
+              "joinedAt": 1797076255401
+            },
+            {
+              "position": 6,
+              "joinedAt": 1797076255404
+            },
+            {
+              "position": 7,
+              "joinedAt": 1797076255407
+            },
+            {
+              "position": 8,
+              "joinedAt": 1797076255410
+            },
+            {
+              "position": 9,
+              "joinedAt": 1797076255413
+            },
+            {
+              "position": 10,
+              "joinedAt": 1797076255416
+            },
+            {
+              "position": 11,
+              "joinedAt": 1797076255420
+            },
+            {
+              "position": 12,
+              "joinedAt": 1797076255423
+            },
+            {
+              "position": 13,
+              "joinedAt": 1797076255425
+            },
+            {
+              "position": 14,
+              "joinedAt": 1797076255429
+            },
+            {
+              "position": 15,
+              "joinedAt": 1797076255433
+            },
+            {
+              "position": 16,
+              "joinedAt": 1797076255436
+            },
+            {
+              "position": 17,
+              "joinedAt": 1797076255439
+            },
+            {
+              "position": 18,
+              "joinedAt": 1797076255442
+            },
+            {
+              "position": 19,
+              "joinedAt": 1797076255445
+            },
+            {
+              "position": 20,
+              "joinedAt": 1797076255448
+            }
+          ]
+        }
+      }
+    ],
+    "failures": []
+  }
+}

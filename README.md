@@ -1,68 +1,158 @@
 # Sala de espera virtual
 
-## De qué va
+## Índice
 
-Una demo que simula una llegada masiva de personas a una actividad con plazas limitadas. Los visitantes entran en una sala de espera y el sistema admite a un ritmo controlado, evitando que una ráfaga de solicitudes sature el servicio que reserva las plazas.
+- [Qué es y para qué sirve](#qué-es-y-para-qué-sirve)
+- [Alcance](#alcance)
+- [Stack y decisiones](#stack-y-estructura)
+- [Funcionamiento](#funcionamiento-de-la-cola)
+- [Instalación y arranque](#requisitos-e-instalación)
+- [Uso y comprobación manual](#usar-la-interfaz)
+- [Node.js y Redis](#versión-tradicional-con-redis)
+- [Cloudflare Worker](#versión-edge-con-cloudflare-workers)
+- [Carga y comparación](#generador-de-carga-y-comparación)
+- [Configuración](#configuración-por-entorno)
+- [API](#api-local)
+- [Resultados](#resultados-de-las-comparaciones)
+- [Coste y operación](#coste-y-operación)
 
-No es una plataforma de venta de entradas. El proyecto permite experimentar con colas, límites de capacidad y arquitectura bajo carga sin depender de un evento real.
+## Qué es y para qué sirve
 
-## Objetivo
+Es una aplicación educativa que simula la entrada de muchas personas a una actividad de aforo limitado. En vez de dejar que todas alcancen el recurso protegido a la vez, asigna un turno, conserva una fila FIFO y concede permisos de admisión gradualmente. El permiso ocupa una plaza durante un tiempo limitado; al caducar, la plaza puede volver a utilizarse.
 
-Construir una sala de espera virtual que mantenga el orden y el límite de admisión ante tráfico sintético, y comparar una versión tradicional con otra serverless/edge.
+Sirve para explorar colas de personas, control de aforo, idempotencia, persistencia, observabilidad y comportamiento bajo carga. Incluye dos implementaciones comparables: una API Node.js con Redis y un Cloudflare Worker con Durable Objects y SQLite. No vende entradas ni protege un sistema de producción.
 
-## Qué queremos aprender
+## Alcance
 
-- Diferenciar una cola de espera de usuarios de una cola de trabajos en segundo plano.
-- Gestionar turnos, caducidad de posiciones, límites de admisión y capacidad disponible.
-- Evitar dobles admisiones y hacer que los reintentos sean seguros.
-- Medir latencia, tasa de errores, usuarios esperando y ritmo de paso.
-- Generar tráfico sintético y leer resultados de pruebas de carga.
-- Reconocer cuellos de botella y puntos de coordinación centralizados.
-- Comparar un servicio persistente tradicional con Workers y estado coordinado mediante Durable Objects.
+Incluye actividades aisladas por identificador, una interfaz para visitantes y operadores, turnos cancelables antes de ser admitidos, admisión regulada, permisos temporales, recuperación tras recargas, límites de cola, caducidad por inactividad, almacenamiento en memoria/Redis/SQLite, métricas Prometheus, exportación del historial a CSV y herramientas para generar y comparar carga.
 
-## Concepto que probaremos
+Queda fuera del alcance la venta o pago de entradas, integración con un proveedor de entradas real, control anti-fraude, una cola global multi-región, alta disponibilidad de Redis y la operación como servicio gestionado. Las mediciones locales no sustituyen una prueba de Cloudflare desplegado ni establecen límites de producción.
 
-El servicio de entrada no permitirá que todos los usuarios alcancen el recurso protegido a la vez. Mantendrá una cola y emitirá permisos de entrada limitados y temporales. Una actividad ficticia tendrá una capacidad pequeña para que se puedan comprobar los invariantes: nunca admitir más gente que plazas disponibles y no asignar dos veces el mismo turno.
+## Stack y estructura
 
-## Cómo la desarrollaríamos
+| Área | Tecnología | Ubicación |
+|---|---|---|
+| Interfaz | HTML, CSS y JavaScript nativo; no usa framework ni proceso de compilación | `public/` |
+| API tradicional | Node.js 20 o posterior, módulos ES y servidor HTTP nativo | `src/server.js` |
+| Almacén rápido de una instancia | Estructuras en memoria | `src/store-memory.js` |
+| Almacén compartido y persistente | Redis 7; Lua agrupa las transiciones críticas de cola en operaciones atómicas | `src/store-redis.js` |
+| Implementación edge | Cloudflare Workers, Durable Objects y SQLite | `worker/index.js`, `wrangler.jsonc` |
+| Carga y comparación | Scripts Node.js propios, sin k6 | `scripts/load.mjs`, `scripts/compare.mjs` |
+| Contenedores | Docker Compose, API Node y Redis con volumen persistente | `Dockerfile`, `compose.yaml` |
+| Contrato HTTP | OpenAPI 3.1 | `openapi.yaml` |
 
-1. **Simulación mínima.** Crear una página para entrar en una cola y un endpoint que entregue posición y estado.
-2. **Control de admisión.** Añadir capacidad, ritmo de paso, expiración del permiso y una sección protegida simulada.
-3. **Tráfico de prueba.** Crear usuarios sintéticos que entren a la vez, consulten su posición y reintenten. Registrar métricas básicas.
-4. **Versión tradicional.** Ejecutar API, cola y almacenamiento en un servidor local o autoalojado. Identificar dónde se limita la escala.
-5. **Versión edge.** Implementar la entrada en Cloudflare Workers y coordinación de estado por actividad con Durable Objects.
-6. **Comparación.** Repetir el mismo escenario de carga y explicar diferencias de latencia, límites, costes operativos y complejidad.
+## Decisiones de diseño
 
-## Alcance inicial
+- **Un espacio de nombres por actividad.** `?event=...` separa colas y ajustes; Redis y Durable Objects coordinan cada actividad de forma independiente.
+- **Identidad idempotente.** El navegador genera un `clientId` UUID v4 y lo conserva para recuperar el mismo turno tras una recarga. Repetir `POST /api/join` con esa identidad no duplica el turno.
+- **FIFO con admisión controlada.** La cola decide el orden; aforo y admisiones por segundo limitan cuántos permisos pueden estar ocupando plazas.
+- **Permiso distinto de entrada consumida.** La admisión concede un permiso temporal. `POST /enter` lo consume; si no se utiliza antes de caducar, libera la plaza.
+- **Dos modos de operación.** `memory` facilita probar sin servicios externos y pierde los datos al reiniciarse. `redis` comparte estado entre procesos y persiste turnos, métricas y configuración. En edge, el Durable Object serializa las operaciones de cada actividad y persiste con SQLite.
+- **Fail closed para operaciones de operador en edge.** El despliegue requiere `ADMIN_TOKEN`; el secreto no se incluye en el repositorio. La configuración de seguridad debe estar presente antes de permitir cambios.
+- **Herramientas propias de carga.** El generador ofrece control de fases, timeouts, errores e invariantes; el comparador ejecuta backends en orden alternado y produce informes reproducibles.
 
-- Varias actividades ficticias aisladas por identificador, cada una con aforo configurable y usuarios generados.
-- Posición de espera, admisión y expiración.
-- Panel sencillo con personas en cola, admitidas, errores y latencia.
-- Dos implementaciones comparables: tradicional y serverless/edge.
+## Funcionamiento de la cola
 
-## Tecnologías candidatas
+```mermaid
+flowchart TD
+  A[Visitante solicita turno] --> B{¿Tiene turno activo?}
+  B -- Sí --> C[Recupera el mismo turno]
+  B -- No --> D{¿La actividad acepta turnos y hay espacio en la cola?}
+  D -- No --> E[409 cola cerrada o 429 cola llena]
+  D -- Sí --> F[Se añade al final de la fila]
+  F --> G[Consulta su turno y posición]
+  G --> H{¿Hay plaza y ritmo disponible?}
+  H -- No --> G
+  H -- Sí --> I[Recibe permiso temporal]
+  I --> J{¿Lo consume antes de caducar?}
+  J -- Sí --> K[Entrada consumida; plaza ocupada]
+  J -- No --> L[Permiso caduca; plaza liberada]
+```
 
-TypeScript para cliente y servicios; una API tradicional con Redis o almacenamiento equivalente para la cola; k6 o una herramienta similar para generar carga; Cloudflare Workers y Durable Objects para la fase edge. Son candidatas para la demo, no requisitos inamovibles.
+El proceso de admisión corre aproximadamente cada segundo. Consultar el propio turno renueva su actividad mientras está esperando; si permanece inactivo más tiempo que `WAITING_TIMEOUT_SECONDS`, caduca. Las entradas consumidas siguen ocupando aforo. Los detalles de turnos terminales se purgan tras `TERMINAL_RETENTION_DAYS`, pero los contadores de aforo y métricas se conservan según las reglas del almacén.
 
-## Estado actual
+## Requisitos e instalación
 
-El proyecto incluye una simulación local con interfaz web, una API HTTP en Node.js, un generador de tráfico sintético y dos arquitecturas de servicio. `memory` sirve para explorar el flujo en una instancia; `redis` conserva los turnos y la configuración al reiniciar, comparte el estado entre instancias y coordina atómicamente la admisión. La alternativa edge usa un Cloudflare Worker y un Durable Object con almacenamiento SQLite. El comparador admite varias repeticiones independientes; todavía hace falta probar cargas mayores y Cloudflare desplegado para estimar variación y límites fuera del entorno local.
+- Node.js 20 o posterior (se recomienda una versión LTS).
+- Git para clonar el repositorio.
+- Docker Desktop con Compose para la ruta Node.js + Redis en contenedores.
+- Para el Worker local o el despliegue: npm y la cuenta de Cloudflare configurada en Wrangler.
 
-### Requisitos
+Clona e instala las dependencias:
 
-- Node.js 20 o posterior.
-- En modo `memory`, no se necesitan dependencias de npm.
-- Docker Compose permite levantar la API y Redis en conjunto; también se puede arrancar solo Redis para desarrollar con Node.js en el host.
+```bash
+git clone https://github.com/elkangri23/sala-de-espera-virtual.git
+cd sala-de-espera-virtual
+npm install
+```
 
-### Ejecutar en local
+`npm install` es necesario para Redis y Wrangler. El modo `memory` solo necesita Node.js porque el cliente Redis se carga cuando se selecciona ese backend.
+
+## Arranque rápido: memoria
 
 ```bash
 npm start
 ```
 
-Abre <http://localhost:3000>. Puedes ajustar el aforo, las admisiones por segundo y la vigencia del permiso desde «Configuración de la simulación». Usa «Cambiar de actividad» en la página o `?event=concierto-b` para abrir una actividad aislada llamada `concierto-b`; cada actividad conserva su propia cola y configuración. El botón «Copiar enlace de esta actividad» prepara una URL compartible con solo el identificador de actividad. El identificador admite letras, números, punto, guion y guion bajo, hasta 64 caracteres. Para limitar los IDs aceptados, define `ALLOWED_EVENT_IDS` como una lista separada por comas; admite IDs exactos y prefijos con `*` (por ejemplo, `concierto-a,prueba-*`). El ID predeterminado de `EVENT_ID` siempre queda permitido. Si se omite la lista, se aceptan todos los IDs válidos, adecuado para pruebas locales. En modo `memory`, el servidor conserva cada instancia de actividad hasta que se reinicia; el límite predeterminado es 1000 por proceso y `MAX_MEMORY_EVENTS` permite ajustarlo entre 1 y 100000. Reiniciar libera el límite y descarta todos los turnos y métricas en memoria. Al alcanzarlo, las nuevas actividades responden HTTP 429; las existentes siguen funcionando.
+Abre <http://localhost:3000>. Este modo utiliza aforo 10, máximo de 10000 personas en espera, 2 admisiones por segundo, permiso de 30 segundos y caducidad de espera a los 900 segundos de inactividad. Al reiniciar Node.js se pierden turnos, métricas y configuración guardada.
+
+Para elegir explícitamente un modo o puerto:
+
+```bash
+STORAGE=memory PORT=3000 npm start
+```
+
+En PowerShell:
+
+```powershell
+$env:STORAGE = 'memory'
+$env:PORT = '3000'
+npm start
+```
+
+### Usar la interfaz
+
+1. Pulsa **Obtener mi turno**. La página crea una identidad de visitante y recupera el mismo turno si recargas la pestaña.
+2. Sigue tu posición y el estado. La vista se actualiza automáticamente, ofrece una estimación orientativa, muestra la cuenta atrás de un permiso y permite salir mientras sigues esperando.
+3. Cuando la sala te admita, pulsa **Entrar en la actividad** para consumir el permiso. Si no lo haces antes de que caduque, perderás esa plaza y el turno aparecerá como caducado.
+4. Usa **Cambiar de actividad** para abrir una cola aislada. El botón para copiar el enlace permite compartir el identificador de esa actividad.
+5. Abre **Configuración de la simulación** para cambiar aforo, máximo de espera, expiración por inactividad, ritmo, pausa y aceptación de nuevos turnos. **Reiniciar esta actividad** elimina sus turnos y métricas, pero conserva su configuración.
+
+La página incluye un panel con ocupación, errores, latencia, rechazos y caducidades; un gráfico de hasta 60 lecturas recientes; descarga y borrado del historial CSV; mensajes de conexión y un diseño accesible con anuncios de estado. El historial y el token de operador se conservan solo en la sesión de la pestaña. La interfaz avisa si el navegador bloquea el almacenamiento local o de sesión.
+
+El identificador de actividad admite letras, números, punto, guion y guion bajo, hasta 64 caracteres. Para restringir qué actividades se pueden abrir, configura `ALLOWED_EVENT_IDS` como lista separada por comas; acepta IDs exactos y prefijos con `*` (por ejemplo, `concierto-a,prueba-*`). El ID predeterminado de `EVENT_ID` siempre está permitido. Si no se configura la lista, se aceptan todos los IDs válidos. En modo `memory`, el límite predeterminado es 1000 actividades por proceso; `MAX_MEMORY_EVENTS` permite cambiarlo de 1 a 100000. Al alcanzar el límite se rechazan nuevas actividades con HTTP 429; las existentes siguen funcionando.
 
 El ID de actividad aparece en el título de la pestaña para distinguir salas abiertas en paralelo. El panel indica la hora de la última respuesta válida del estado; si se pierde la conexión, esa hora permite reconocer cuándo se actualizaron por última vez las métricas visibles.
+
+### Comprobación manual de la API
+
+Con `npm start` activo en modo memoria, comprueba salud, estado y métricas:
+
+```powershell
+Invoke-RestMethod http://localhost:3000/api/health
+Invoke-RestMethod 'http://localhost:3000/api/state?event=verificacion'
+Invoke-WebRequest 'http://localhost:3000/api/metrics?event=verificacion' | Select-Object -ExpandProperty Content
+```
+
+Para verificar el ciclo completo de turno, espera, admisión y consumo con una actividad nueva:
+
+```powershell
+$base = 'http://localhost:3000'
+$event = 'verificacion-manual'
+$clientId = [guid]::NewGuid().ToString()
+$ticket = Invoke-RestMethod -Method Post -Uri "$base/api/join?event=$event" -ContentType 'application/json' -Body (@{ clientId = $clientId } | ConvertTo-Json)
+$ticket
+do {
+  Start-Sleep -Seconds 1
+  $ticket = Invoke-RestMethod "$base/api/tickets/$($ticket.id)?event=$event"
+} while ($ticket.status -eq 'waiting')
+$ticket
+if ($ticket.status -eq 'admitted') {
+  Invoke-RestMethod -Method Post -Uri "$base/api/tickets/$($ticket.id)/enter?event=$event"
+}
+```
+
+El ciclo debe devolver primero un turno en espera, después `admitted` y finalmente `entered`. Repite `POST /api/join` con el mismo `clientId` para confirmar que devuelve el mismo turno. Para comprobar persistencia, haz la misma prueba con Redis, reinicia solo la API y consulta el mismo turno; en `memory`, reiniciar el proceso borra el turno.
 
 En despliegues públicos, define `ADMIN_TOKEN` para autorizar los cambios de configuración. También puedes activar `REQUIRE_ADMIN_TOKEN=true` para que esas operaciones respondan HTTP 401 incluso si olvidaste configurar el secreto; ningún token será válido hasta que definas `ADMIN_TOKEN`. La interfaz incluye un campo de contraseña con controles para mostrarlo u ocultarlo; al terminar de guardar o reiniciar, cerrar el panel, cambiar a otra pestaña o salir de la página, el token vuelve a quedar oculto. Se conserva solo en la sesión actual del navegador; «Olvidar token guardado» borra esa copia de la pestaña, sin cambiar el secreto del servidor. Si el servidor lo rechaza con HTTP 401, la copia guardada se elimina y el campo queda listo para corregirlo. Si `ADMIN_TOKEN` está vacío y `REQUIRE_ADMIN_TOKEN` no está activado, los ajustes siguen abiertos para facilitar el desarrollo local. En PowerShell puedes proteger la API Node antes de arrancarla:
 
@@ -89,6 +179,8 @@ docker compose run --rm -e PORT=3001 -p 127.0.0.1:3001:3001 api
 ```
 
 La segunda instancia usa la misma configuración y Redis que la primera; queda disponible en <http://localhost:3001>. Envía peticiones a ambas con el mismo `?event=...` para comprobar que comparten los turnos y las métricas de esa actividad. Al detener la segunda instancia, Docker elimina su contenedor temporal.
+
+### Generador de carga y comparación
 
 En otra terminal, genera visitantes de prueba y un resumen de latencia, errores y reintentos idempotentes:
 
@@ -153,7 +245,7 @@ npm run compare -- --traditional http://localhost:3000 --edge http://localhost:8
 
 El comando reutiliza el generador de carga y hace tres repeticiones por defecto. Alterna qué arquitectura empieza y usa actividades independientes con sufijos `-r1`, `-r2`, etc. `--repeats N` permite entre 1 y 20 repeticiones; `--event PREFIJO` elige el prefijo (si se omite, genera uno aleatorio). `--out` recibe la ruta del JSON y guarda el Markdown con el mismo nombre base; evita la extensión `.md` para no confundir ambos archivos. Si una arquitectura falla o interrumpes el proceso con Ctrl+C o SIGTERM antes de producir el informe final, `--out` guarda un JSON y un Markdown parciales con los parámetros del escenario, las repeticiones completadas, los resultados disponibles y el punto de interrupción. El límite de espera por petición es de 10000 ms y `--request-timeout-ms N` lo configura para las dos arquitecturas. El informe JSON conserva cada ejecución, declara `schemaVersion` y `status` (`complete` o `partial`), y registra hora de inicio, hora de generación, duración total y la versión de Node, el sistema, la arquitectura y una estimación del paralelismo disponible en la máquina generadora. El Markdown registra esos datos, los endpoints y todos los parámetros del escenario; resume las medianas entre repeticiones de caudal, latencia y tiempos medio, p50 y p95 hasta la admisión; además muestra rangos mínimo–máximo para solicitudes por segundo, latencias media, p50 y p95, y tiempos p50 y p95 hasta la admisión. Incluye una tabla por fase con solicitudes, estados fuera de 2xx, p95 y timeouts. También muestra las duraciones individuales, cuántos turnos aportaron la muestra, los resultados por repetición y las comprobaciones de idempotencia, aforo, límite de espera, orden y ritmo. La comprobación de orden indica cuántos turnos revisó; el estado de la API limita su muestra a 20 por repetición. La validación global replica los resultados de `validation` de cada ejecución e identifica los fallos por backend y número de repetición; `failures` conserva además el ID de actividad y el detalle de cada petición fallida. El Markdown muestra hasta 50 fallos con backend, repetición, visitante, fase, estado HTTP y detalle; avisa si faltan más. El comparador también indica cuántos detalles omitió el generador en cada repetición. Añade `--max-wait-seconds N` para comprobar el p95 de espera en ambos backends; el informe marca «No aplica» cuando no hay turnos admitidos observados. Añade `--allow-full` para aceptar los HTTP 429 esperados al alcanzar el máximo de turnos y `--allow-closed` para contabilizar los HTTP 409 esperados cuando la cola está cerrada; `--enter-admitted` consume en ambas arquitecturas los permisos observados como admitidos; `--retry-enter` repite los consumos exitosos para comparar su idempotencia y activa también `--enter-admitted`. Las filas del informe marcan los rechazos como permitidos o no permitidos y resumen el consumo de permisos según las opciones activadas. Los datos de cada actividad permanecen en Redis o Durable Objects después de la prueba; utiliza un prefijo reconocible para encontrarlos. En el cambio porcentual, un valor positivo en solicitudes/segundo favorece edge; en latencia positiva significa que edge tardó más. El informe añade `pairedComparison` con mediana y rango de las diferencias Edge menos Node dentro de cada repetición. En caudal, un valor positivo indica más solicitudes por segundo en Edge; en latencia de respuesta y espera de admisión, indica que Edge tardó más. Cuando faltan muestras válidas, deja el valor sin calcular.
 
-### Resultados iniciales
+### Resultados de las comparaciones
 
 Primera ejecución local del 10-12-2026 con 50 visitantes, concurrencia 10, cuatro consultas de estado y configuración igual en ambos servicios (aforo 10, 2 admisiones por segundo y permisos de 30 segundos):
 
@@ -170,15 +262,19 @@ El estado confirmó además permisos caducados y plazas que se volvieron a ocupa
 
 Una segunda ejecución usó 200 visitantes, concurrencia 20, cuatro consultas de estado, aforo 100 y ritmo de 20 admisiones/s, con actividades nuevas y vacías. Ambas API procesaron 1202 solicitudes sin fallos y pasaron los cuatro chequeos. Node.js + Redis registró 119,46 solicitudes/s, 109 ms de media y 225 ms p95; Wrangler local registró 65,61 solicitudes/s, 246 ms de media y 384 ms p95. Esta carga muestra un coste local mayor en la ruta Worker–Durable Object a partir de este escenario; hace falta repetirla y probar Cloudflare desplegado antes de atribuir la diferencia a la arquitectura edge. El informe está en [`results/comparison-200.md`](results/comparison-200.md) y [`results/comparison-200.json`](results/comparison-200.json).
 
+Una tercera ejecución comparó tres repeticiones alternando el orden, con 500 visitantes, concurrencia 50 y cuatro consultas de estado. Ambas API completaron aproximadamente 9006 solicitudes por backend sin errores, timeouts ni rechazos inesperados; todas las comprobaciones de idempotencia, aforo, espera, ritmo y orden pasaron. Node.js + Redis alcanzó una mediana de 521,67 solicitudes/s, latencia media de 75 ms y p95 de 151 ms. Wrangler local alcanzó 71,33 solicitudes/s, latencia media de 666 ms y p95 de 1080 ms. En este equipo el Worker local volvió a ser más lento; estos resultados describen Wrangler local y no permiten extrapolar el rendimiento de Cloudflare desplegado. La variación entre repeticiones fue notable en Edge (43,72–83,64 solicitudes/s), por lo que conviene aumentar las repeticiones antes de comparar arquitecturas. El escenario usó la configuración predeterminada de 10 plazas y 2 admisiones/s. Informes: [`results/comparison-500.md`](results/comparison-500.md) y [`results/comparison-500.json`](results/comparison-500.json).
+
+Una cuarta ejecución amplió el escenario a 1000 visitantes, concurrencia 100 y dos consultas de estado. En esta pareja local ambas API procesaron 6002 solicitudes sin fallos, timeouts ni rechazos inesperados y pasaron todas las comprobaciones. Node.js + Redis registró 908,7 solicitudes/s, 99 ms de latencia media y 190 ms p95; Wrangler local registró 56,6 solicitudes/s, 1719 ms de media y 2938 ms p95. Es una sola pareja y no permite inferir variación; confirma que esta configuración de Wrangler local se ralentiza con la carga. El escenario conservó el aforo predeterminado de 10 plazas y el ritmo de 2 admisiones/s. Informe: [`results/comparison-1000.md`](results/comparison-1000.md) y [`results/comparison-1000.json`](results/comparison-1000.json).
+
 También se comprobó el flujo protegido con aforo 1: ambos servicios rechazaron la entrada prematura con HTTP 409, permitieron entrar tras la admisión y devolvieron el mismo turno al repetir entrada o unión. La ocupación final quedó en 1/1. El detalle está en [`results/protected-flow.md`](results/protected-flow.md).
 
 | Aspecto | Node.js + Redis | Worker + Durable Object |
 |---|---|---|
 | Coordinación por actividad | Redis ejecuta las transiciones atómicas; se pueden añadir procesos Node que comparten Redis. | Un Durable Object con nombre por actividad concentra y serializa sus operaciones SQLite. |
 | Operación | Hay que levantar y persistir Redis junto a la API. | Wrangler configura binding, migración SQLite y alarm; Cloudflare gestiona el runtime al desplegar. |
-| Límite visible en esta prueba | 119,46 solicitudes/s en el escenario local de 200 visitantes. | 65,61 solicitudes/s en Wrangler local para el mismo escenario; el objeto único por actividad es el punto de coordinación. |
+| Mediana observada en la comparación de 500 visitantes (3 repeticiones) | 521,67 solicitudes/s; latencia p95 de 151 ms. | 71,33 solicitudes/s y latencia p95 de 1080 ms en Wrangler local; el objeto único por actividad es el punto de coordinación. |
 
-Ambas arquitecturas tienen un punto de coordinación por actividad (Redis o el Durable Object). Las medidas son límites observados en este equipo y en una sola repetición de cada escenario; no son límites de producción.
+Ambas arquitecturas tienen un punto de coordinación por actividad (Redis o el Durable Object). Las cifras son medidas de laboratorio en este equipo: la comparación de 500 visitantes tiene tres repeticiones, pero Wrangler local no representa el runtime desplegado y las mediciones no son límites de producción.
 
 ### Coste y operación
 
@@ -200,6 +296,32 @@ CAPACITY=5 WAITING_TIMEOUT_SECONDS=600 ADMISSIONS_PER_SECOND=1 PERMIT_TTL_SECOND
 ```
 
 En PowerShell, usa `$env:CAPACITY=5` (y los nombres equivalentes) antes de `npm start`.
+
+### Configuración por entorno
+
+Los valores iniciales se configuran mediante variables de entorno. La configuración actual de cada actividad se puede cambiar desde el panel de operador o con `PATCH /api/settings`; los límites indicados son los admitidos para los ajustes nuevos.
+
+| Variable | Predeterminado | Alcance / valores |
+|---|---:|---|
+| `PORT` | `3000` | Node.js; entero de 1 a 65535. |
+| `STORAGE` | `memory` | Node.js; `memory` o `redis`. |
+| `REDIS_URL` | `redis://127.0.0.1:6380` | URL del Redis de Node.js; Compose configura su URL interna. |
+| `EVENT_ID` | `demo` en Node.js | Actividad predeterminada; en Wrangler la inicial es `sala-espera-demo-v1`. |
+| `ALLOWED_EVENT_IDS` | Sin lista | IDs exactos separados por coma y prefijos con `*`; sin lista admite todos los IDs válidos. El ID predeterminado siempre se admite. |
+| `CAPACITY` | `10` | Plazas; entero de 1 a 10000. |
+| `MAX_WAITING_TICKETS` | `10000` | Máximo de turnos en espera; entero de 1 a 1000000. |
+| `WAITING_TIMEOUT_SECONDS` | `900` | Inactividad máxima de un turno; entero de 60 a 86400. Consultar el turno renueva su actividad. |
+| `ADMISSIONS_PER_SECOND` | `2` | Máximo de nuevas admisiones por segundo y actividad; entero de 1 a 10000. |
+| `PERMIT_TTL_SECONDS` | `30` | Vigencia del permiso; entero de 1 a 10000. |
+| `ACCEPTING` | `true` | Si se admiten turnos nuevos. Cerrar la cola no detiene la existente. |
+| `PAUSED` | `false` | Detiene nuevas admisiones; los permisos ya emitidos conservan su expiración. |
+| `ADMIN_TOKEN` | Sin configurar | Secreto para autorizar ajustes y reinicios. Configúralo como secreto fuera del repositorio. |
+| `REQUIRE_ADMIN_TOKEN` | `false` en Node.js; `true` al desplegar Wrangler | Si se requiere token de operador. El Worker local lo desactiva con `npm run edge:dev`. |
+| `MAX_MEMORY_EVENTS` | `1000` | Solo Node `memory`; número de actividades por proceso, de 1 a 100000. |
+| `REDIS_EVENT_IDLE_TTL_SECONDS` | `900` | Node + Redis; plazo de inactividad para liberar conexiones, de 60 a 86400. No borra los datos de Redis. |
+| `TERMINAL_RETENTION_DAYS` | `7` | Retención de detalles terminales; entero de 1 a 365 días. |
+
+Compose reenvía desde el entorno del host las variables de configuración compatibles con su servicio. Para Wrangler local, define secretos en `.dev.vars` (ignorado por Git); para despliegue, configura `ADMIN_TOKEN` como secreto del Worker. No guardes secretos en `wrangler.jsonc`, README ni en el repositorio. Las configuraciones antiguas persistidas pueden contener límites anteriores hasta que se actualicen desde el panel.
 
 ### API local
 
@@ -245,10 +367,12 @@ La exportación CSV del historial incluye admisiones con permiso vigente, entrad
 
 El gráfico histórico compara la fila en espera, las plazas ocupadas y las entradas consumidas con una línea discontinua del aforo, que cambia junto con la configuración. La distancia horizontal representa el tiempo transcurrido entre lecturas; un corte en las líneas señala que faltaron lecturas durante más de dos intervalos normales de sondeo. También muestra la hora de la primera y la última lectura guardadas para identificar el intervalo representado.
 
-## Terminado cuando
+## Estado de validación y límites conocidos
 
-En una ráfaga de solicitudes, la sala conserva sus invariantes, permite repetir solicitudes sin duplicar admisiones y produce métricas con las que se pueden comparar las dos arquitecturas. El README o una nota de resultados explicará qué límites aparecieron.
+El flujo de cola y los invariantes se han comprobado en las dos implementaciones locales con informes de 50, 200, 500 y 1000 visitantes. La carga de 500 se repitió tres veces con orden alternado; la de 1000 es una sola pareja y no permite inferir variación. El empaquetado de Wrangler para producción también se ha comprobado con `npm run edge:deploy -- --dry-run`.
 
-## Fuera del primer prototipo
+No se ha desplegado el Worker en una cuenta Cloudflare ni medido el runtime en producción. Para esa comparación hacen falta una sesión de Wrangler, un `ADMIN_TOKEN` como secreto del Worker y una URL desplegada. Los informes locales no son límites de producción y el rendimiento de Wrangler local no debe extrapolarse a Cloudflare desplegado. Consulta [`results/`](results/) para los datos completos.
 
-Pagos, venta de entradas real, colas globales multi-región y medidas anti-fraude avanzadas. La finalidad es aprender el control de acceso y la capacidad, no operar un evento real.
+## Fuera del alcance
+
+Pagos, venta de entradas real, integración con recursos protegidos de terceros, colas globales multi-región, alta disponibilidad de Redis y medidas anti-fraude avanzadas. El proyecto es una demostración educativa, no un servicio para operar un evento real.

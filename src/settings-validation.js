@@ -1,9 +1,9 @@
 export const INTEGER_SETTING_LIMITS = Object.freeze({
-  capacity: { minimum: 1, maximum: 10_000 },
-  admissionsPerSecond: { minimum: 1, maximum: 10_000 },
-  permitTtlSeconds: { minimum: 1, maximum: 10_000 },
-  maxWaitingTickets: { minimum: 1, maximum: 1_000_000 },
-  waitingTimeoutSeconds: { minimum: 60, maximum: 86_400 },
+  capacity: Object.freeze({ minimum: 1, maximum: 10_000 }),
+  admissionsPerSecond: Object.freeze({ minimum: 1, maximum: 10_000 }),
+  permitTtlSeconds: Object.freeze({ minimum: 1, maximum: 10_000 }),
+  maxWaitingTickets: Object.freeze({ minimum: 1, maximum: 1_000_000 }),
+  waitingTimeoutSeconds: Object.freeze({ minimum: 60, maximum: 86_400 }),
 });
 const BOOLEAN_SETTINGS = ['paused', 'accepting'];
 const ALLOWED_SETTINGS = new Set([...Object.keys(INTEGER_SETTING_LIMITS), ...BOOLEAN_SETTINGS]);

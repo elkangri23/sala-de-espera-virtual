@@ -262,6 +262,10 @@ async function start() {
         store.close().catch((error) => console.error('No se pudo cerrar una actividad inactiva:', error.message));
         continue;
       }
+      if (storageMode === 'memory' && store.metrics.waiting === 0 && store.metrics.admitted === 0) {
+        store.pruneTerminalTickets(now);
+        continue;
+      }
       admissionRunning.add(store);
       const task = Promise.resolve()
         .then(() => store.processAdmissions(now))

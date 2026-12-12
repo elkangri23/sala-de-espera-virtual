@@ -35,6 +35,7 @@ export class MemoryStore {
       const ticket = this.tickets.get(id);
       if (!ticket) {
         this.activeTicketIds.delete(id);
+        this.waitingTicketIds.delete(id);
         continue;
       }
       if (ticket.status === 'waiting' && ticket.updatedAt <= waitingCutoff) {
@@ -221,7 +222,7 @@ export class MemoryStore {
         errors: this.metrics.errors,
         averageLatencyMs: this.metrics.requests ? Math.round(this.metrics.latencyTotalMs / this.metrics.requests) : 0,
       },
-      queue: waiting.slice(0, 20).map((ticket, index) => ({ position: index + 1, joinedAt: ticket.createdAt })),
+      queue: waiting.map((ticket, index) => ({ position: index + 1, joinedAt: ticket.createdAt })),
     };
   }
 
@@ -231,8 +232,10 @@ export class MemoryStore {
     // El índice contiene solo turnos en espera y conserva su orden FIFO.
     for (const id of this.waitingTicketIds) {
       const ticket = this.tickets.get(id);
-      if (!ticket) continue;
-      if (ticket.status !== 'waiting') continue;
+      if (!ticket || ticket.status !== 'waiting') {
+        this.waitingTicketIds.delete(id);
+        continue;
+      }
       waiting.push(ticket);
       if (waiting.length >= limit) break;
     }
@@ -252,8 +255,11 @@ export class MemoryStore {
       // El índice contiene solo turnos en espera y conserva su orden FIFO.
       for (const id of this.waitingTicketIds) {
         const candidate = this.tickets.get(id);
-        if (!candidate) continue;
-        if (candidate.status === 'waiting') position += 1;
+        if (!candidate || candidate.status !== 'waiting') {
+          this.waitingTicketIds.delete(id);
+          continue;
+        }
+        position += 1;
         if (candidate.id === ticket.id) break;
       }
     }

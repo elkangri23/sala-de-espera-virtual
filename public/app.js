@@ -135,12 +135,19 @@ $('#copy-activity-link').addEventListener('click', async () => {
   const shareUrl = new URL(window.location.pathname, window.location.origin);
   if (eventId) shareUrl.searchParams.set('event', eventId);
   const feedback = $('#activity-share-feedback');
+  const fallback = $('#activity-copy-fallback');
+  const fallbackInput = $('#activity-copy-url');
   try {
     if (!navigator.clipboard?.writeText) throw new Error('El navegador no permite copiar automáticamente.');
     await navigator.clipboard.writeText(shareUrl.toString());
+    fallback.hidden = true;
     feedback.textContent = 'Enlace copiado. Ya puedes compartir esta actividad.';
   } catch {
-    feedback.textContent = 'No se pudo copiar. Copia la dirección de esta página desde la barra del navegador.';
+    fallbackInput.value = shareUrl.toString();
+    fallback.hidden = false;
+    feedback.textContent = 'No se pudo copiar automáticamente. Seleccionamos el enlace para que lo copies.';
+    fallbackInput.focus();
+    fallbackInput.select();
   }
   feedback.hidden = false;
 });
